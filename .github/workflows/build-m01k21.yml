@@ -1,0 +1,96 @@
+name: Build M01K21 ImmortalWrt + QModem
+
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: 'ImmortalWrt branch'
+        required: true
+        default: 'openwrt-24.10'
+        type: choice
+        options:
+          - openwrt-24.10
+          - openwrt-23.05
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout this repo
+        uses: actions/checkout@v4
+
+      - name: Free disk space on runner
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/share/boost
+          df -h
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ack antlr3 asciidoc autoconf automake autopoint binutils bison \
+            build-essential bzip2 ccache cmake cpio curl device-tree-compiler fastjar flex gawk \
+            gettext gcc-multilib g++-multilib git gperf haveged help2man intltool libc6-dev-i386 \
+            libelf-dev libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev libmpfr-dev libncurses5-dev \
+            libncursesw5-dev libreadline-dev libssl-dev libtool lrzsz mkisofs msmtp nano ninja-build \
+            p7zip p7zip-full patch pkgconf python3 python3-pyelftools python3-setuptools qemu-utils \
+            rsync scons squashfs-tools subversion swig texinfo uglifyjs upx-ucl unzip vim wget \
+            xmlto xxd zlib1g-dev
+
+      - name: Clone ImmortalWrt (${{ inputs.branch || 'openwrt-24.10' }})
+        run: |
+          BRANCH="${{ inputs.branch || 'openwrt-24.10' }}"
+          git clone --depth 1 -b "${BRANCH}" https://github.com/immortalwrt/immortalwrt.git openwrt
+
+      - name: Add FUjr/QModem feed and update feeds
+        working-directory: openwrt
+        run: |
+          echo "src-git qmodem https://github.com/FUjr/QModem.git;main" >> feeds.conf.default
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+          ./scripts/feeds install -a -f -p qmodem
+
+      - name: Inject MESH+ M01K21 DTS, target & GPIO reset helper
+        run: |
+          chmod +x patches/inject-m01k21.sh
+          ./patches/inject-m01k21.sh openwrt
+
+      - name: Configure build (.config)
+        working-directory: openwrt
+        run: |
+          cp ../config/m01k21.config .config
+          make defconfig
+          grep -E "mesh_mk01k21|qmodem|mt7915" .config
+
+      - name: Download source packages
+        working-directory: openwrt
+        run: |
+          make download -j8
+          find dl -size -1024c -exec ls -l {} \; -delete
+
+      - name: Compile firmware
+        working-directory: openwrt
+        run: |
+          make -j$(nproc) || make -j1 V=s
+
+      - name: Verify 16MB SPI NOR image size & collect artifacts
+        run: |
+          mkdir -p output
+          BIN=$(find openwrt/bin/targets/ramips/mt7621 -name "*mesh_mk01k21*sysupgrade.bin" | head -n 1)
+          test -n "${BIN}" || { echo "ERROR: sysupgrade.bin not found!"; exit 1; }
+          SIZE=$(stat -c%s "${BIN}")
+          MAX=$((15936 * 1024))
+          echo "Built image: ${BIN} (${SIZE} bytes, max ${MAX} bytes)"
+          test "${SIZE}" -le "${MAX}" || { echo "ERROR: Image exceeds 15936 KiB limit!"; exit 1; }
+          cp -f "${BIN}" output/
+          (cd output && sha256sum *.bin > SHA256SUMS.txt)
+          ls -lh output/
+
+      - name: Upload firmware artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: M01K21-ImmortalWrt-QModem-${{ inputs.branch || 'openwrt-24.10' }}
+          path: output/*
+          retention-days: 30
