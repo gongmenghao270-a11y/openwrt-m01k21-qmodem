@@ -1,0 +1,13 @@
+#!/bin/sh
+# Safe AT+QSCAN=2,1 5G NR neighbor cell scanner for Quectel RM500Q-GL
+PORT="${1:-/dev/ttyUSB2}"
+LOCK="/tmp/qscan.lock"
+[ -f "$LOCK" ] && exit 0
+touch "$LOCK"
+tom_modem -d "$PORT" -t 35 -o a -c "AT+QSCAN=2,1" > /tmp/neighborcell_nr.tmp 2>/dev/null
+if grep -q "+QSCAN:" /tmp/neighborcell_nr.tmp 2>/dev/null; then
+    mv -f /tmp/neighborcell_nr.tmp /tmp/neighborcell_nr
+else
+    rm -f /tmp/neighborcell_nr.tmp
+fi
+rm -f "$LOCK"
