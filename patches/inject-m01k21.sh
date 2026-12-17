@@ -74,10 +74,81 @@ for po in root.rglob("zh_Hans/*.po"):
         print(f"Patched {len(added)} zh_Hans menu entries in {po}")
 PY
 
-# 5. Copy custom rootfs overlay files (modem GPIO reset, top light button, LED & MAC defaults)
+# 5. Patch QModem vendor/quectel.sh: fix false NR:LOCKED, fix LTE rsrp/rsrq order, add non-blocking 5G QSCAN fallback
+python3 - "${OPENWRT_DIR}/feeds/qmodem" <<'PY'
+import sys, pathlib
+root = pathlib.Path(sys.argv[1])
+for qsh in root.rglob("vendor/quectel.sh"):
+    txt = qsh.read_text(encoding="utf-8", errors="ignore")
+    if "m01k21-scan-5g" in txt:
+        continue
+    # Fix false LOCKED when empty
+    txt = txt.replace(
+        'if [ "$lte_lock_status" != "0" ]; then',
+        'if [ -n "$lte_lock_status" ] && [ "$lte_lock_status" != "0" ]; then',
+        1,
+    )
+    txt = txt.replace(
+        'if [ "$nr_lock_status" != "0" ]; then',
+        'if [ -n "$nr_lock_status" ] && [ "$nr_lock_status" != "0" ]; then',
+        1,
+    )
+    # Fix LTE rsrp/rsrq field order ($5=rsrq, $6=rsrp) in get_neighborcell_qualcomm
+    old_lte = (
+        '                    rsrp=$(echo $line | awk -F\',\' \'{print $5}\')\n'
+        '                    rsrq=$(echo $line | awk -F\',\' \'{print $6}\')'
+    )
+    new_lte = (
+        '                    rsrq=$(echo $line | awk -F\',\' \'{print $5}\')\n'
+        '                    rsrp=$(echo $line | awk -F\',\' \'{print $6}\')'
+    )
+    txt = txt.replace(old_lte, new_lte, 1)
+    # Add non-blocking 5G NR neighborcell scan fallback right after first "done < /tmp/neighborcell"
+    anchor = '    done < /tmp/neighborcell'
+    qscan_block = anchor + '''
+    if ! grep -q "NR" /tmp/neighborcell 2>/dev/null; then
+        if [ ! -s /tmp/neighborcell_nr ] && [ ! -f /tmp/qscan.lock ]; then
+            (/usr/bin/m01k21-scan-5g "$at_port" >/dev/null 2>&1 &)
+        fi
+        if [ -s /tmp/neighborcell_nr ]; then
+            while read line; do
+                case "$line" in
+                    *+QSCAN:*NR5G*)
+                        clean=$(echo "$line" | sed "s/.*+QSCAN: //; s/\\r//g")
+                        mcc=$(echo "$clean" | awk -F"," '{print $2}')
+                        mnc=$(echo "$clean" | awk -F"," '{print $3}')
+                        arfcn=$(echo "$clean" | awk -F"," '{print $4}')
+                        pci=$(echo "$clean" | awk -F"," '{print $5}')
+                        rsrp=$(echo "$clean" | awk -F"," '{print $6}')
+                        rsrq=$(echo "$clean" | awk -F"," '{print $7}')
+                        band=$(echo "$clean" | awk -F"," '{print $13}')
+                        json_select NR
+                        json_add_object ""
+                        json_add_string "neighbourcell" "NR5G n${band} (${mcc}-${mnc})"
+                        json_add_string "arfcn" "$arfcn"
+                        json_add_string "pci" "$pci"
+                        json_add_string "rsrp" "$rsrp"
+                        json_add_string "rsrq" "$rsrq"
+                        json_close_object
+                        json_select ".."
+                        ;;
+                esac
+            done < /tmp/neighborcell_nr
+        fi
+    fi'''
+    assert anchor in txt, f"Anchor not found in {qsh}"
+    txt = txt.replace(anchor, qscan_block, 1)
+    qsh.write_text(txt, encoding="utf-8")
+    print(f"Patched 5G QSCAN + lock status + LTE RSRP/RSRQ in {qsh}")
+PY
+
+# 6. Copy custom rootfs overlay files and set executable permissions
 mkdir -p "${OPENWRT_DIR}/files"
 cp -a "${REPO_DIR}/files/." "${OPENWRT_DIR}/files/"
 chmod +x "${OPENWRT_DIR}/files/usr/bin/m01k21-modem-reset"
+chmod +x "${OPENWRT_DIR}/files/usr/bin/m01k21-top-led"
+chmod +x "${OPENWRT_DIR}/files/usr/bin/m01k21-scan-5g"
+chmod +x "${OPENWRT_DIR}/files/etc/init.d/m01k21-top-led"
 chmod +x "${OPENWRT_DIR}/files/etc/rc.button/rfkill"
 chmod +x "${OPENWRT_DIR}/files/etc/uci-defaults/99-m01k21-defaults"
 
