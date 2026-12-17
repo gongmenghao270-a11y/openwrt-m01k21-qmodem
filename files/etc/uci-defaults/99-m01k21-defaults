@@ -1,0 +1,42 @@
+#!/bin/sh
+# Default LED triggers and fallback stock MAC setup for MESH+ M01K21
+
+# 1. Configure default LEDs (Top 5G blue light ON, Wi-Fi blue, 5G blue)
+uci -q batch <<'EOF'
+delete system.led_top5g
+set system.led_top5g=led
+set system.led_top5g.name='Top 5G Light'
+set system.led_top5g.sysfs='blue:top-5g'
+set system.led_top5g.trigger='default-on'
+
+delete system.led_wifi
+set system.led_wifi=led
+set system.led_wifi.name='Wi-Fi'
+set system.led_wifi.sysfs='blue:wifi'
+set system.led_wifi.trigger='netdev'
+set system.led_wifi.dev='phy1-ap0'
+set system.led_wifi.mode='link tx rx'
+
+delete system.led_5g
+set system.led_5g=led
+set system.led_5g.name='5G Modem'
+set system.led_5g.sysfs='blue:5g'
+set system.led_5g.trigger='netdev'
+set system.led_5g.dev='wwan0_1'
+set system.led_5g.mode='link tx rx'
+commit system
+EOF
+
+# 2. Fallback stock MAC if ledeinfo partition still has overwritten JFFS2 bytes (02:00:00:00:01:00)
+CUR_MAC="$(cat /sys/class/net/eth0/address 2>/dev/null)"
+if [ "$CUR_MAC" = "02:00:00:00:01:00" ]; then
+    uci -q batch <<'EOF'
+set network.@device[0].macaddr='58:48:49:60:33:b9'
+set network.wan_dev=device
+set network.wan_dev.name='wan'
+set network.wan_dev.macaddr='58:48:49:60:33:ba'
+commit network
+EOF
+fi
+
+exit 0
