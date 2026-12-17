@@ -47,9 +47,38 @@ p.write_text(txt.replace(anchor, replacement, 1))
 PY
 fi
 
-# 4. Copy custom rootfs overlay files (modem GPIO hard-reset helper)
+# 4. Patch missing Chinese menu tab translations in luci-app-qmodem-next (idempotent)
+python3 - "${OPENWRT_DIR}/feeds/qmodem" <<'PY'
+import sys, pathlib
+root = pathlib.Path(sys.argv[1])
+extra = {
+    "NetworkConfiguration": "网络配置",
+    "AT Debug": "AT 调试",
+    "Advanced Modem Config": "高级模组配置",
+    "SMS Messages": "短信管理",
+    "QModem Settings": "QModem 设置",
+    "SIM Switch": "SIM 卡切换",
+    "SMS Forwarder": "短信转发",
+    "SIM Card SMS": "SIM 卡短信",
+}
+for po in root.rglob("zh_Hans/*.po"):
+    if "qmodem-next" not in str(po):
+        continue
+    txt = po.read_text(encoding="utf-8", errors="ignore")
+    added = []
+    for k, v in extra.items():
+        if f'msgid "{k}"' not in txt:
+            added.append(f'\nmsgid "{k}"\nmsgstr "{v}"\n')
+    if added:
+        po.write_text(txt + "".join(added), encoding="utf-8")
+        print(f"Patched {len(added)} zh_Hans menu entries in {po}")
+PY
+
+# 5. Copy custom rootfs overlay files (modem GPIO reset, top light button, LED & MAC defaults)
 mkdir -p "${OPENWRT_DIR}/files"
 cp -a "${REPO_DIR}/files/." "${OPENWRT_DIR}/files/"
 chmod +x "${OPENWRT_DIR}/files/usr/bin/m01k21-modem-reset"
+chmod +x "${OPENWRT_DIR}/files/etc/rc.button/rfkill"
+chmod +x "${OPENWRT_DIR}/files/etc/uci-defaults/99-m01k21-defaults"
 
 echo ">>> M01K21 injection complete."
