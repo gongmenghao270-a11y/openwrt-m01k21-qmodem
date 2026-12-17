@@ -1,0 +1,85 @@
+#!/bin/sh
+# Smart Top 3-color LED + 4G/5G mode & signal LED daemon for MESH+ M01K21 (solid, no blink)
+TOP_B="/sys/class/leds/blue:top-5g"
+TOP_R="/sys/class/leds/red:top-5g"
+LED_5G_B="/sys/class/leds/blue:5g"
+LED_5G_A="/sys/class/leds/amber:5g"
+LED_4G_B="/sys/class/leds/blue:4g"
+LED_4G_A="/sys/class/leds/amber:4g"
+STATE="/tmp/top_led_enabled"
+
+[ -f "$STATE" ] || echo 1 > "$STATE"
+
+set_led() {
+    local p="$1" v="$2"
+    [ -d "$p" ] || return
+    echo none > "$p/trigger" 2>/dev/null
+    echo "$v" > "$p/brightness" 2>/dev/null
+}
+
+update_cellular_leds() {
+    [ -f /tmp/qscan.lock ] && return
+    local sec json mode rsrp
+    sec="$(uci show qmodem 2>/dev/null | sed -n 's/^qmodem\.\([^.=]*\)=modem-device$/\1/p' | head -n 1)"
+    [ -n "$sec" ] || sec="2_1"
+
+    json="$(ubus call qmodem cell_info "{\"config_section\":\"$sec\"}" 2>/dev/null)"
+    mode="$(echo "$json" | awk '/"key": "network_mode"/{getline; gsub(/.*: "|",?/, ""); print; exit}')"
+    rsrp="$(echo "$json" | awk '/"key": "RSRP"/{getline; gsub(/[^0-9-]/, ""); print; exit}')"
+    [ -n "$rsrp" ] || rsrp="-90"
+
+    local b5=0 a5=0 b4=0 a4=0
+    case "$mode" in
+        *5G*|*NR*|*ENDC*)
+            if [ "$rsrp" -ge -100 ] 2>/dev/null; then b5=1; else a5=1; fi
+            ;;
+        *LTE*|*4G*)
+            if [ "$rsrp" -ge -100 ] 2>/dev/null; then b4=1; else a4=1; fi
+            ;;
+    esac
+
+    set_led "$LED_5G_B" "$b5"
+    set_led "$LED_5G_A" "$a5"
+    set_led "$LED_4G_B" "$b4"
+    set_led "$LED_4G_A" "$a4"
+}
+
+update_top_led() {
+    local en
+    en="$(cat "$STATE" 2>/dev/null)"
+    if [ "${en:-1}" = "0" ]; then
+        set_led "$TOP_B" 0
+        set_led "$TOP_R" 0
+        return
+    fi
+
+    if ! ip -4 addr show dev wwan0_1 2>/dev/null | grep -q "inet " && \
+       ! ip -4 addr show dev wan 2>/dev/null | grep -q "inet "; then
+        set_led "$TOP_B" 1
+        set_led "$TOP_R" 1
+        return
+    fi
+
+    if ping -c 1 -W 2 223.5.5.5 >/dev/null 2>&1 || ping -c 1 -W 2 119.29.29.29 >/dev/null 2>&1; then
+        set_led "$TOP_B" 1
+        set_led "$TOP_R" 0
+    else
+        set_led "$TOP_B" 0
+        set_led "$TOP_R" 1
+    fi
+}
+
+update_once() {
+    update_top_led
+    update_cellular_leds
+}
+
+if [ "$1" = "once" ]; then
+    update_once
+    exit 0
+fi
+
+while true; do
+    update_once
+    sleep 15
+done
