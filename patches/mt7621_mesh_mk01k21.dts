@@ -154,7 +154,6 @@
 			ledeinfo: partition@fe0000 {
 				label = "ledeinfo";
 				reg = <0xfe0000 0x10000>;
-				read-only;
 
 				nvmem-layout {
 					compatible = "fixed-layout";
