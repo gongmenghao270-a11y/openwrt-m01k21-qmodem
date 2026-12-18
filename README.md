@@ -2,9 +2,9 @@
 
 [![Build M01K21 ImmortalWrt + QModem](https://github.com/gongmenghao270-a11y/openwrt-m01k21-qmodem/actions/workflows/build-m01k21.yml/badge.svg)](https://github.com/gongmenghao270-a11y/openwrt-m01k21-qmodem/actions/workflows/build-m01k21.yml)
 
-专为 **MESH+ M01K21（Alwaylink MK01K21 / 鸿启富方案 MT7621 版）5G CPE** 打造的 **ImmortalWrt 24.10（Linux 6.6）+ 全中文 QModem** 完整适配补丁与 GitHub Actions 云编译仓库。经实机刷机与长期稳定验证，开箱即用。
+专为 **MESH+ M01K21（Alwaylink MK01K21 / 鸿启富方案 MT7621 版）5G CPE** 打造的 **ImmortalWrt 24.10（Linux 6.6）+ 全中文 QModem** 完整适配补丁与 GitHub Actions 云编译仓库。经实机刷机与稳定运行验证，开箱即用。
 
-> **重要硬件核对提醒**：市面上同模具 5G CPE 存在 MediaTek（MT7621）与 Qualcomm（IPQ）等不同方案。**本仓库仅适用于下方实测规格的 MT7621 + 16MB SPI NOR 机型，切勿盲刷其他硬件方案！**
+> **重要硬件核对提醒**：市面上同模具 5G CPE 存在 MediaTek（MT7621）与 Qualcomm（IPQ）等不同硬件方案。**本仓库仅适用于下方实测规格的 MT7621 + 16MB SPI NOR 机型，切勿盲刷其他硬件方案！**
 
 ---
 
@@ -26,9 +26,9 @@
 
 1. **新内核与活跃软件源**：基于 ImmortalWrt `openwrt-24.10`（Linux 6.6），原生使用 `luci-ssl-openssl`，`opkg` 在线软件源长期可用。
 2. **全中文 QModem（`FUjr/QModem`）**：
-   - 集成新版纯 JS 前端 `luci-app-qmodem-next` + `quectel_cm_5G`，补全了中文菜单栏翻译；
+   - 集成新版纯 JS 前端 `luci-app-qmodem-next` + `quectel_cm_5G`，补全中文菜单栏翻译；
    - **修复移远 RM500Q-GL 5G 邻区扫描**：新增 `/usr/bin/m01k21-scan-5g`（异步调用 `AT+QSCAN=2,1` 并缓存至 `/tmp/neighborcell_nr`），避免浏览器 XHR 超时与反复断网；
-   - 修复了 `quectel.sh` 空值误报 `NR: LOCKED` 以及 4G LTE 邻区 `RSRP/RSRQ` 显示颠倒的小 Bug。
+   - 修复了 `quectel.sh` 空值误报 `NR: LOCKED` 以及 4G LTE 邻区 `RSRP/RSRQ` 显示颠倒的小问题。
 3. **保留原厂分区并自动读取原厂 MAC**：
    - `firmware` 分区严格限定在 `0x50000 ~ 0xfe0000`（`15936 KiB`），不覆盖末尾 `ledeinfo`（`0xfe0000`）与 `reserve`（`0xff0000`）；
    - 通过 Linux 6.6 `nvmem-layout` 自动从 `ledeinfo@0x18` 读取原厂 MAC（LAN 自动为原 MAC，WAN 自动 +1），并从 `factory@0x0` 加载 MT7915D 无线校准 EEPROM。
@@ -53,19 +53,75 @@
 
 ---
 
-## 三、如何云编译或下载使用
+## 三、固件下载与自行云编译
 
-### 直接体验 / 自定编译
-1. **Fork 本仓库**，按需修改 `config/m01k21.config` 增减插件（注意保持最终固件 `≤ 15936 KiB`）。
-2. 进入仓库 **Actions → Build M01K21 ImmortalWrt + QModem → Run workflow**（分支选择 `openwrt-24.10`）。
-3. 约 60 分钟编译完成后，在任务底部的 **Artifacts** 下载 `M01K21-ImmortalWrt-QModem-openwrt-24.10.zip`，解压得到 `immortalwrt-ramips-mt7621-mesh_mk01k21-squashfs-sysupgrade.bin`。
+### 方式 1：直接下载预编译稳定版（推荐）
+前往本仓库右侧 **[Releases](https://github.com/gongmenghao270-a11y/openwrt-m01k21-qmodem/releases)** 页面，直接下载 `immortalwrt-ramips-mt7621-mesh_mk01k21-squashfs-sysupgrade.bin` 及 `SHA256SUMS.txt` 校验。
 
-### 刷入说明
-- **前提**：需先在原厂系统备份全部分区（特别是 `u-boot`、`factory` 无线校准和 `ledeinfo` 原厂 MAC），并已刷入带 Web 恢复页的 MT7621 16MB SPI NOR U-Boot（如 PandoraBox 恢复版 U-Boot）。
-- **从 ROOter / 旧版 OpenWrt 升级**：在后台 **系统 → 备份与升级** 上传 `sysupgrade.bin`，**务必取消勾选“保留当前配置”**。
-- **通过 PandoraBox 恢复页刷入**：电脑网线接 LAN 口设静态 IP `192.168.1.2/24` → 路由器断电按住底部 Reset 孔插电 10 秒 → 访问 `http://192.168.1.1/index.html` 上传 `sysupgrade.bin` 等待自动重启即可。
-- **默认登录**：管理地址 `http://192.168.1.1/`，用户名 `root`，初始为空密码，默认 Wi-Fi 名 `ImmortalWrt`（无密码），首次登录后请及时设置管理密码与 Wi-Fi 密码。
+### 方式 2：Fork 后自行定制云编译
+1. **Fork 本仓库**，按需编辑 `config/m01k21.config` 增减插件（保持最终固件 `≤ 15936 KiB`）。
+2. 进入仓库 **Actions → Build M01K21 ImmortalWrt + QModem → Run workflow**（分支选 `openwrt-24.10`）。
+3. 约 60 分钟编译完成后，在任务底部 **Artifacts** 下载产物。
+
+---
+
+## 四、从原厂 MESH+ 系统免拆机首次刷入完整流程
+
+> 以下流程适用于**原厂 MESH+（LEDE 17.01 / 1.8.2）系统**。全程**必须使用网线直连 LAN 口**，切勿通过 Wi-Fi 操作。
+
+### 准备工具
+- 本仓库 [Releases](https://github.com/gongmenghao270-a11y/openwrt-m01k21-qmodem/releases) 中的 `immortalwrt-ramips-mt7621-mesh_mk01k21-squashfs-sysupgrade.bin`；
+- 从 ROOter 社区自动构建目录 [ATurnOfTheNut ROOter Autobuilds](https://www.aturnofthenut.com/autobuilds/) 下载 `M01K21-GO*-AB22.zip`，解压获取配套的 `Factools.exe`、`huawen.ttf`、`Flash-MK01K21.pdf` 与 `uboot.bin`（PandoraBox 恢复版 U-Boot）。  
+  *(本仓库仅托管开源配置与补丁，不直接分发闭源工具与第三方 U-Boot 二进制文件。)*
+
+### 步骤 1：免拆机开启临时 Telnet
+1. 电脑网线直连路由器 **LAN 口**，确认当前路由器管理 IP（默认通常为 `192.168.100.1` 或 `10.10.0.1`）。
+2. 运行 `Factools.exe`（与 `huawen.ttf` 同目录；若弹出内存提示直接点确定跳过）。
+3. 按 `Flash-MK01K21.pdf` 说明填入工具解锁密码及路由器当前 IP，**仅点击左下角“开启Telnet”**（切勿点击“开始写码”或“恢复出厂”）。
+
+### 步骤 2：只读核对硬件与分区（防变砖必做）
+通过 Telnet 连入路由器（23 端口），先执行只读检查确认硬件完全匹配：
+```sh
+cat /proc/cpuinfo
+cat /proc/mtd
+dmesg | grep -iE "spi|nor|nand|gd25|mt7621|mt7915|Creating .* MTD"
+```
+**必须满足以下全部条件才可继续，否则立即停止**：
+- SoC 为 `MediaTek MT7621`，无线为 `MT7915`；
+- 闪存为 **16 MB SPI NOR**（如 `gd25q128`）；
+- `mtd0` 为 `u-boot` 且大小 `0x00030000`（192 KiB），`factory` 位于 `0x040000`，`firmware` 起始于 `0x050000`。
+
+### 步骤 3：全量备份原厂闪存（必做）
+用 `dd` 导出全部 `/dev/mtd0`～`/dev/mtd5`（特别是 `u-boot`、`factory` 无线校准 EEPROM、`ledeinfo` 原厂 MAC 与 `firmware`），传回电脑并做 `sha256sum` 校验妥善保存。
+
+### 步骤 4：刷入 PandoraBox 恢复版 U-Boot（关键步骤，严禁断电）
+1. 将 `uboot.bin`（196,608 字节）传至路由器 `/tmp/uboot.bin` 并核对 `sha256sum`。
+2. 执行写入并立即回读校验：
+   ```sh
+   mtd unlock u-boot && mtd write /tmp/uboot.bin u-boot && sha256sum /dev/mtd0
+   ```
+3. 确认 `/dev/mtd0` 的 SHA256 与 `/tmp/uboot.bin` **完全一致**后再进行下一步。*(刷入后原厂系统不再启动，属于正常现象。)*
+
+### 步骤 5：进入恢复页刷入本仓库固件
+1. 将电脑有线网卡临时设为静态 IP：`192.168.1.2`，子网掩码 `255.255.255.0`，网关 `192.168.1.1`。
+2. 路由器拔掉电源 → 轻按住底部 **Reset** 复位孔不放 → 插回电源保持 **10 秒以上** 后松开。
+3. 浏览器打开 `http://192.168.1.1/index.html`，点击 **恢复**，上传本仓库的 `immortalwrt-ramips-mt7621-mesh_mk01k21-squashfs-sysupgrade.bin`，确认后等待 2～3 分钟自动重启（切勿断电）。
+4. 将电脑网卡改回自动获取 IP（DHCP），访问 `http://192.168.1.1/`（`root` 初始空密码，默认 Wi-Fi `ImmortalWrt` 无密码），及时设置后台密码与双频 Wi-Fi。
+
+> **已是 ROOter / 旧版 OpenWrt 用户**：无需重复步骤 1～4，直接在后台 **系统 → 备份与升级** 上传本仓库 `sysupgrade.bin`（**务必取消勾选“保留当前配置”**）即可无缝升级。若此前刷 ROOter 曾覆盖末尾 `ledeinfo` 分区，刷完本固件后可将备份的 `ledeinfo` 写回 `/dev/mtd7` 以恢复硬件级原厂 MAC。
 
 ### 常用维护命令（SSH / 网页终端 `ttyd`）
 - 硬件断电重启 5G 模组：`m01k21-modem-reset`
-- 手动重新全频段扫 5G 邻区（约 25 秒，期间短暂断网）：`m01k21-scan-5g`
+- 手动全频段重扫 5G 邻区（约 25 秒，扫频期间短暂断网属模组硬件特性）：`m01k21-scan-5g`
+
+---
+
+## 五、致谢与开源声明（Credits & Disclaimer）
+
+本项目基于并参考了以下优秀开源项目与社区成果，特此致谢：
+- **[ImmortalWrt](https://github.com/immortalwrt/immortalwrt)** & **[OpenWrt](https://github.com/openwrt/openwrt)**：系统底座、内核与构建框架（GPL-2.0）
+- **[FUjr/QModem](https://github.com/FUjr/QModem)**：开源 4G/5G 模组管理套件（`qmodem` / `luci-app-qmodem-next`）
+- **[ofmodemsandmen/ROOterSource2203](https://github.com/ofmodemsandmen/ROOterSource2203)** & **[ATurnOfTheNut](https://www.aturnofthenut.com/autobuilds/)**：`mesh_mk01k21` 早期硬件引脚、DTS 参考与刷机指引
+- **PandoraBox / OpenWrt 社区**：MT7621 恢复版 U-Boot 救砖方案参考
+
+**免责声明**：刷机（尤其是改写 U-Boot）存在变砖风险，操作前请务必核实自身设备硬件规格并做好全分区备份。本仓库仅作技术学习与交流参考，因操作不当造成的设备损坏需自行承担。
