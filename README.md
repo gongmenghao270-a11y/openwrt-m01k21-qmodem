@@ -24,10 +24,10 @@
 
 ## 二、核心特性与实机优化
 
-1. **新内核与活跃软件源**：基于 ImmortalWrt `openwrt-24.10`（Linux 6.6），原生使用 `luci-ssl-openssl`，`opkg` 在线软件源长期可用。
+1. **新内核与活跃软件源**：基于 ImmortalWrt `openwrt-24.10`（Linux 6.6），原生使用 `luci-ssl-openssl`，默认同时开启 **HTTP（80）与 HTTPS（443）** 双访问，`opkg` 在线软件源长期可用。
 2. **全中文 QModem（`FUjr/QModem`）**：
    - 集成新版纯 JS 前端 `luci-app-qmodem-next` + `quectel_cm_5G`，补全中文菜单栏翻译；
-   - **修复移远 RM500Q-GL 5G 邻区扫描**：新增 `/usr/bin/m01k21-scan-5g`（异步调用 `AT+QSCAN=2,1` 并缓存至 `/tmp/neighborcell_nr`），避免浏览器 XHR 超时与反复断网；
+   - **修复移远 RM500Q-GL 5G 邻区扫描与一键锁小区**：新增 `/usr/bin/m01k21-scan-5g`（异步调用 `AT+QSCAN=2,1` 并缓存至 `/tmp/neighborcell_nr`，避免 XHR 超时与反复断网）；列表自动将**当前连接的服务小区置顶并高亮标示“当前”**，点击 **复制** 自动带入 `NR/LTE`、`PCI`、`ARFCN`、`Band`、`SCS` 全部参数，直接点应用即可锁定；
    - 修复了 `quectel.sh` 空值误报 `NR: LOCKED` 以及 4G LTE 邻区 `RSRP/RSRQ` 显示颠倒的小问题。
 3. **保留原厂分区并自动读取原厂 MAC**：
    - `firmware` 分区严格限定在 `0x50000 ~ 0xfe0000`（`15936 KiB`），不覆盖末尾 `ledeinfo`（`0xfe0000`）与 `reserve`（`0xff0000`）；
