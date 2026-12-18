@@ -1,7 +1,7 @@
 #!/bin/sh
-# Default solid Wi-Fi LED and smart 4G/5G/Top LED daemon setup for MESH+ M01K21
+# Default solid Wi-Fi LED, smart 4G/5G/Top LED daemon, and dual HTTP+HTTPS uhttpd setup for MESH+ M01K21
 
-# Configure Wi-Fi LED as solid link-only (no tx/rx blinking); 4G/5G & Top LEDs are managed by m01k21-top-led
+# 1. Configure Wi-Fi LED as solid link-only (no tx/rx blinking); 4G/5G & Top LEDs are managed by m01k21-top-led
 uci -q batch <<'EOF'
 delete system.led_top5g
 delete system.led_5g
@@ -16,5 +16,12 @@ commit system
 EOF
 
 /etc/init.d/m01k21-top-led enable 2>/dev/null
+
+# 2. Enable HTTPS (port 443) alongside HTTP (port 80) without forcing redirect
+uci -q delete uhttpd.main.listen_https
+uci add_list uhttpd.main.listen_https='0.0.0.0:443'
+uci add_list uhttpd.main.listen_https='[::]:443'
+uci set uhttpd.main.redirect_https='0'
+uci commit uhttpd
 
 exit 0
