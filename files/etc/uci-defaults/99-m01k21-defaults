@@ -24,4 +24,10 @@ uci add_list uhttpd.main.listen_https='[::]:443'
 uci set uhttpd.main.redirect_https='0'
 uci commit uhttpd
 
+# 3. Default LuCI theme to Argon when installed (still switchable in System -> System -> Language and Style)
+if [ -d /www/luci-static/argon ]; then
+    uci set luci.main.mediaurlbase='/luci-static/argon'
+    uci commit luci
+fi
+
 exit 0
