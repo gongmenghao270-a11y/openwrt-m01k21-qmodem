@@ -74,7 +74,11 @@ for po in root.rglob("zh_Hans/*.po"):
         print(f"Patched {len(added)} zh_Hans menu entries in {po}")
 PY
 
-# 5. Patch QModem vendor/quectel.sh: fix false NR:LOCKED, fix LTE rsrp/rsrq order, add non-blocking 5G QSCAN fallback
+# 5. Patch QModem vendor/quectel.sh:
+#    - fix false NR:LOCKED when empty
+#    - prepend live serving cell (is_serving=1) with exact arfcn/pci/band/scs/rsrp/rsrq
+#    - fix LTE rsrp/rsrq field order ($5=rsrq, $6=rsrp)
+#    - add non-blocking 5G QSCAN fallback with band & scs fields
 python3 - "${OPENWRT_DIR}/feeds/qmodem" <<'PY'
 import sys, pathlib
 root = pathlib.Path(sys.argv[1])
@@ -82,7 +86,6 @@ for qsh in root.rglob("vendor/quectel.sh"):
     txt = qsh.read_text(encoding="utf-8", errors="ignore")
     if "m01k21-scan-5g" in txt:
         continue
-    # Fix false LOCKED when empty
     txt = txt.replace(
         'if [ "$lte_lock_status" != "0" ]; then',
         'if [ -n "$lte_lock_status" ] && [ "$lte_lock_status" != "0" ]; then',
@@ -93,7 +96,54 @@ for qsh in root.rglob("vendor/quectel.sh"):
         'if [ -n "$nr_lock_status" ] && [ "$nr_lock_status" != "0" ]; then',
         1,
     )
-    # Fix LTE rsrp/rsrq field order ($5=rsrq, $6=rsrp) in get_neighborcell_qualcomm
+    # Prepend current serving cell right after lockcell_status json_close_object
+    srv_anchor = '        json_add_string "NR" "unlock"\n    fi\n    json_close_object'
+    srv_block = srv_anchor + '''
+    srv_line=$(cmd_qeng_servingcell "$at_port" 2>/dev/null | grep "+QENG:" | head -n 1 | sed "s/.*+QENG: //; s/\\r//g")
+    case "$srv_line" in
+        *NR5G-SA*)
+            s_mcc=$(echo "$srv_line" | awk -F"," '{gsub(/ /,"",$5); print $5}')
+            s_mnc=$(echo "$srv_line" | awk -F"," '{gsub(/ /,"",$6); print $6}')
+            s_pci=$(echo "$srv_line" | awk -F"," '{gsub(/ /,"",$8); print $8}')
+            s_arfcn=$(echo "$srv_line" | awk -F"," '{gsub(/ /,"",$10); print $10}')
+            s_band=$(echo "$srv_line" | awk -F"," '{gsub(/ /,"",$11); print $11}')
+            s_rsrp=$(echo "$srv_line" | awk -F"," '{gsub(/ /,"",$13); print $13}')
+            s_rsrq=$(echo "$srv_line" | awk -F"," '{gsub(/ /,"",$14); print $14}')
+            s_scs=$(echo "$srv_line" | awk -F"," '{gsub(/ /,"",$16); print $16}')
+            json_select NR
+            json_add_object ""
+            json_add_string "is_serving" "1"
+            json_add_string "neighbourcell" "NR5G-SA n${s_band} (${s_mcc}-${s_mnc})"
+            json_add_string "arfcn" "$s_arfcn"
+            json_add_string "pci" "$s_pci"
+            json_add_string "band" "$s_band"
+            json_add_string "scs" "$s_scs"
+            json_add_string "rsrp" "$s_rsrp"
+            json_add_string "rsrq" "$s_rsrq"
+            json_close_object
+            json_select ".."
+            ;;
+        *"LTE"*)
+            s_pci=$(echo "$srv_line" | awk -F"," '{gsub(/ /,"",$8); print $8}')
+            s_arfcn=$(echo "$srv_line" | awk -F"," '{gsub(/ /,"",$9); print $9}')
+            s_band=$(echo "$srv_line" | awk -F"," '{gsub(/ /,"",$10); print $10}')
+            s_rsrp=$(echo "$srv_line" | awk -F"," '{gsub(/ /,"",$14); print $14}')
+            s_rsrq=$(echo "$srv_line" | awk -F"," '{gsub(/ /,"",$15); print $15}')
+            json_select LTE
+            json_add_object ""
+            json_add_string "is_serving" "1"
+            json_add_string "neighbourcell" "LTE B${s_band}"
+            json_add_string "arfcn" "$s_arfcn"
+            json_add_string "pci" "$s_pci"
+            json_add_string "rsrp" "$s_rsrp"
+            json_add_string "rsrq" "$s_rsrq"
+            json_close_object
+            json_select ".."
+            ;;
+    esac'''
+    assert srv_anchor in txt, f"Serving cell anchor not found in {qsh}"
+    txt = txt.replace(srv_anchor, srv_block, 1)
+
     old_lte = (
         '                    rsrp=$(echo $line | awk -F\',\' \'{print $5}\')\n'
         '                    rsrq=$(echo $line | awk -F\',\' \'{print $6}\')'
@@ -103,7 +153,7 @@ for qsh in root.rglob("vendor/quectel.sh"):
         '                    rsrp=$(echo $line | awk -F\',\' \'{print $6}\')'
     )
     txt = txt.replace(old_lte, new_lte, 1)
-    # Add non-blocking 5G NR neighborcell scan fallback right after first "done < /tmp/neighborcell"
+
     anchor = '    done < /tmp/neighborcell'
     qscan_block = anchor + '''
     if ! grep -q "NR" /tmp/neighborcell 2>/dev/null; then
@@ -121,12 +171,15 @@ for qsh in root.rglob("vendor/quectel.sh"):
                         pci=$(echo "$clean" | awk -F"," '{print $5}')
                         rsrp=$(echo "$clean" | awk -F"," '{print $6}')
                         rsrq=$(echo "$clean" | awk -F"," '{print $7}')
+                        scs=$(echo "$clean" | awk -F"," '{print $9}')
                         band=$(echo "$clean" | awk -F"," '{print $13}')
                         json_select NR
                         json_add_object ""
                         json_add_string "neighbourcell" "NR5G n${band} (${mcc}-${mnc})"
                         json_add_string "arfcn" "$arfcn"
                         json_add_string "pci" "$pci"
+                        json_add_string "band" "$band"
+                        json_add_string "scs" "$scs"
                         json_add_string "rsrp" "$rsrp"
                         json_add_string "rsrq" "$rsrq"
                         json_close_object
@@ -136,13 +189,61 @@ for qsh in root.rglob("vendor/quectel.sh"):
             done < /tmp/neighborcell_nr
         fi
     fi'''
-    assert anchor in txt, f"Anchor not found in {qsh}"
+    assert anchor in txt, f"Neighborcell anchor not found in {qsh}"
     txt = txt.replace(anchor, qscan_block, 1)
     qsh.write_text(txt, encoding="utf-8")
-    print(f"Patched 5G QSCAN + lock status + LTE RSRP/RSRQ in {qsh}")
+    print(f"Patched serving cell + 5G QSCAN + lock status + LTE RSRP/RSRQ in {qsh}")
 PY
 
-# 6. Copy custom rootfs overlay files and set executable permissions
+# 6. Patch luci-app-qmodem-next config_advanced.js:
+#    - highlight serving cell row (orange "当前" badge + light green background)
+#    - format scs (0->15kHz, 1->30kHz, etc.) & auto-fill SCS on Copy click
+python3 - "${OPENWRT_DIR}/feeds/qmodem" <<'PY'
+import re, sys, pathlib
+root = pathlib.Path(sys.argv[1])
+patched = 0
+for js in root.rglob("config_advanced.js"):
+    txt = js.read_text(encoding="utf-8", errors="ignore")
+    if "is_serving" in txt:
+        continue
+    # 1. Highlight serving row
+    txt, n1 = re.subn(
+        r"var\s+row\s*=\s*E\(\s*'tr'\s*,\s*\{\s*'class'\s*:\s*'tr cbi-section-table-row'\s*\}\s*\)\s*;",
+        "var isServing = (cellInfo.is_serving === '1' || cellInfo.is_serving === 1 || cellInfo.is_serving === true);\n"
+        "\t\tvar row = E('tr', { 'class': 'tr cbi-section-table-row', 'style': isServing ? 'background-color: #e8f5e9; border-left: 4px solid #2e7d32;' : '' });",
+        txt, count=1
+    )
+    # 2. Prepend orange "当前" badge
+    txt, n2 = re.subn(
+        r"(var\s+ratCell\s*=\s*E\(\s*'td'\s*,\s*\{\s*'class'\s*:\s*'td cbi-section-table-cell'\s*\}\s*\)\s*;)",
+        r"\1\n\t\tif (isServing) { ratCell.appendChild(E('span', { 'class': 'label', 'style': 'padding: 2px 6px; margin-right: 4px; border-radius: 3px; font-weight: bold; background-color: #ff9800; color: white;' }, '当前')); }",
+        txt, count=1
+    )
+    # 3. Skip internal is_serving key & format scs cleanly
+    txt, n3 = re.subn(
+        r"(for\s*\(\s*var\s+key\s+in\s+cellInfo\s*\)\s*\{)",
+        r"\1 if (key === 'is_serving') continue;",
+        txt, count=1
+    )
+    txt, n4 = re.subn(
+        r"cellInfo\[key\]\.toString\(\)",
+        "(key === 'scs' ? (cellInfo[key].toString() === '0' ? '15kHz' : cellInfo[key].toString() === '1' ? '30kHz' : cellInfo[key].toString() === '2' ? '60kHz' : cellInfo[key].toString() === '3' ? '120kHz' : cellInfo[key].toString()) : cellInfo[key].toString())",
+        txt, count=1
+    )
+    # 4. Auto-fill SCS dropdown on Copy click
+    txt, n5 = re.subn(
+        r"(inputs\.scsRow\.style\.display\s*=\s*''\s*;)",
+        r"\1 if (inputs.scs && cellInfo.scs !== undefined && cellInfo.scs !== '') { inputs.scs.value = cellInfo.scs.toString(); }",
+        txt, count=1
+    )
+    assert all(n == 1 for n in (n1, n2, n3, n4, n5)), f"JS patch count mismatch in {js}: {(n1, n2, n3, n4, n5)}"
+    js.write_text(txt, encoding="utf-8")
+    patched += 1
+    print(f"Patched serving-cell highlight & full Copy auto-fill in {js}")
+assert patched > 0, "config_advanced.js not found in feeds/qmodem"
+PY
+
+# 7. Copy custom rootfs overlay files and set executable permissions
 mkdir -p "${OPENWRT_DIR}/files"
 cp -a "${REPO_DIR}/files/." "${OPENWRT_DIR}/files/"
 chmod +x "${OPENWRT_DIR}/files/usr/bin/m01k21-modem-reset"
