@@ -1,7 +1,7 @@
 #!/bin/sh
-# Default solid Wi-Fi LED, smart 4G/5G/Top LED daemon, and fallback stock MAC setup for MESH+ M01K21
+# Default solid Wi-Fi LED and smart 4G/5G/Top LED daemon setup for MESH+ M01K21
 
-# 1. Configure Wi-Fi LED as solid link-only (no tx/rx blinking); 4G/5G & Top LEDs are handled by m01k21-top-led
+# Configure Wi-Fi LED as solid link-only (no tx/rx blinking); 4G/5G & Top LEDs are managed by m01k21-top-led
 uci -q batch <<'EOF'
 delete system.led_top5g
 delete system.led_5g
@@ -16,17 +16,5 @@ commit system
 EOF
 
 /etc/init.d/m01k21-top-led enable 2>/dev/null
-
-# 2. Fallback stock MAC only if ledeinfo partition was ever overwritten
-CUR_MAC="$(cat /sys/class/net/eth0/address 2>/dev/null)"
-if [ "$CUR_MAC" = "02:00:00:00:01:00" ]; then
-    uci -q batch <<'EOF'
-set network.@device[0].macaddr='58:48:49:60:33:b9'
-set network.wan_dev=device
-set network.wan_dev.name='wan'
-set network.wan_dev.macaddr='58:48:49:60:33:ba'
-commit network
-EOF
-fi
 
 exit 0
