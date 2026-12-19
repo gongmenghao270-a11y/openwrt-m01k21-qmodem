@@ -8,5 +8,6 @@ if [ "${EN:-1}" = "0" ]; then
 else
     echo 0 > "$STATE"
 fi
-/usr/bin/m01k21-top-led once
+# Signal the single running daemon to refresh immediately (avoid spawning concurrent instances)
+killall -USR1 m01k21-top-led 2>/dev/null || /usr/bin/m01k21-top-led once
 exit 0
