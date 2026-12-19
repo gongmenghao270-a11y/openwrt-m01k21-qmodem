@@ -157,9 +157,15 @@ for qsh in root.rglob("vendor/quectel.sh"):
     anchor = '    done < /tmp/neighborcell'
     qscan_block = anchor + '''
     if ! grep -q "NR" /tmp/neighborcell 2>/dev/null; then
-        if [ ! -s /tmp/neighborcell_nr ] && [ ! -f /tmp/qscan.lock ]; then
-            (/usr/bin/m01k21-scan-5g "$at_port" >/dev/null 2>&1 &)
+        nr_scanning=0
+        if [ ! -s /tmp/neighborcell_nr ]; then
+            (/usr/bin/m01k21-scan-5g >/dev/null 2>&1 &)
+            nr_scanning=1
+        elif [ -f /tmp/qscan.lock ]; then
+            old_pid="$(cat /tmp/qscan.lock 2>/dev/null)"
+            [ -n "$old_pid" ] && kill -0 "$old_pid" 2>/dev/null && nr_scanning=1
         fi
+        json_add_boolean "nr_scanning" "$nr_scanning"
         if [ -s /tmp/neighborcell_nr ]; then
             while read line; do
                 case "$line" in
@@ -236,11 +242,59 @@ for js in root.rglob("config_advanced.js"):
         r"\1 if (inputs.scs && cellInfo.scs !== undefined && cellInfo.scs !== '') { inputs.scs.value = cellInfo.scs.toString(); }",
         txt, count=1
     )
-    assert all(n == 1 for n in (n1, n2, n3, n4, n5)), f"JS patch count mismatch in {js}: {(n1, n2, n3, n4, n5)}"
+    # 5. One-click auto-poll refresh while background 5G scan runs on /dev/ttyUSB3
+    txt, n6 = re.subn(
+        r"dom\.content\(neighborList,\s*container\);\s*scanButton\.disabled\s*=\s*false;\s*scanButton\.textContent\s*=\s*_\('Scan Neighbor Cells'\);",
+        "if (result.nr_scanning) {\n"
+        "\t\t\tcontainer.insertBefore(E('div', { 'class': 'alert-message info', 'style': 'margin-bottom:10px;' }, '正在通过副串口后台扫描周边 5G 邻区（约 15~25 秒，不断网），完成后将自动刷新列表...'), container.firstChild);\n"
+        "\t\t\tdom.content(neighborList, container);\n"
+        "\t\t\tscanButton.disabled = true;\n"
+        "\t\t\tscanButton.textContent = '正在后台扫描 5G 邻区...';\n"
+        "\t\t\tif ((self._nrPollCount || 0) < 18) {\n"
+        "\t\t\t\tself._nrPollCount = (self._nrPollCount || 0) + 1;\n"
+        "\t\t\t\tclearTimeout(self._nrPollTimer);\n"
+        "\t\t\t\tself._nrPollTimer = setTimeout(function() { self.scanNeighborCell(modem, neighborList, scanButton); }, 5000);\n"
+        "\t\t\t} else {\n"
+        "\t\t\t\tself._nrPollCount = 0;\n"
+        "\t\t\t\tscanButton.disabled = false;\n"
+        "\t\t\t\tscanButton.textContent = _('Scan Neighbor Cells');\n"
+        "\t\t\t}\n"
+        "\t\t} else {\n"
+        "\t\t\tself._nrPollCount = 0;\n"
+        "\t\t\tdom.content(neighborList, container);\n"
+        "\t\t\tscanButton.disabled = false;\n"
+        "\t\t\tscanButton.textContent = _('Scan Neighbor Cells');\n"
+        "\t\t}",
+        txt, count=1
+    )
+    assert all(n == 1 for n in (n1, n2, n3, n4, n5, n6)), f"JS patch count mismatch in {js}: {(n1, n2, n3, n4, n5, n6)}"
     js.write_text(txt, encoding="utf-8")
     patched += 1
     print(f"Patched serving-cell highlight & full Copy auto-fill in {js}")
 assert patched > 0, "config_advanced.js not found in feeds/qmodem"
+PY
+
+# 6b. Patch luci-theme-argon cascade.css so ImmortalWrt 24.10 ui.addNotification Dismiss button fades out and removes cleanly
+python3 - "${OPENWRT_DIR}" <<'PY'
+import sys, pathlib
+root = pathlib.Path(sys.argv[1])
+patched = 0
+for css in root.rglob("cascade.css"):
+    if "luci-theme-argon" not in str(css):
+        continue
+    txt = css.read_text(encoding="utf-8", errors="ignore")
+    if "alert-message.fade-out" in txt:
+        patched += 1
+        continue
+    txt += (
+        "\n/* Fix ImmortalWrt 24.10 ui.addNotification Dismiss button in Argon theme */\n"
+        ".alert-message { transition: opacity 0.25s ease; }\n"
+        ".alert-message.fade-out { opacity: 0; pointer-events: none; }\n"
+    )
+    css.write_text(txt, encoding="utf-8")
+    patched += 1
+    print(f"Patched Argon notification fade-out CSS in {css}")
+print(f"Argon cascade.css patched count: {patched}")
 PY
 
 # 7. Copy custom rootfs overlay files and set executable permissions
