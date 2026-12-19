@@ -26,30 +26,30 @@
 
 1. **新内核与活跃软件源**：基于 ImmortalWrt `openwrt-24.10`（Linux 6.6），原生使用 `luci-ssl-openssl`，默认同时开启 **HTTP（80）与 HTTPS（443）** 双访问，`opkg` 在线软件源长期可用。
 2. **全中文 QModem（`FUjr/QModem`）**：
-   - 集成新版纯 JS 前端 `luci-app-qmodem-next` + `quectel_cm_5G`，补全中文菜单栏翻译；
-   - **修复移远 RM500Q-GL 5G 邻区扫描与一键锁小区**：新增 `/usr/bin/m01k21-scan-5g`（异步调用 `AT+QSCAN=2,1` 并缓存至 `/tmp/neighborcell_nr`，避免 XHR 超时与反复断网）；列表自动将**当前连接的服务小区置顶并高亮标示“当前”**，点击 **复制** 自动带入 `NR/LTE`、`PCI`、`ARFCN`、`Band`、`SCS` 全部参数，直接点应用即可锁定；
-   - 修复了 `quectel.sh` 空值误报 `NR: LOCKED` 以及 4G LTE 邻区 `RSRP/RSRQ` 显示颠倒的小问题。
+- 集成新版纯 JS 前端 `luci-app-qmodem-next` + `quectel_cm_5G`，补全中文菜单栏翻译；
+- **修复移远 RM500Q-GL 5G 邻区扫描与一键锁小区**：新增 `/usr/bin/m01k21-scan-5g`（使用独立串口 `/dev/ttyUSB3` 执行 `AT+QSCAN=2,1` 并缓存至 `/tmp/neighborcell_nr`，内置 90 秒超时与 PID 锁防重入，避免与主串口 `ubus-at-daemon` 冲突；网页端邻区查询为只读缓存读取，避免 XHR 超时与反复断网）；列表自动将**当前连接的服务小区置顶并高亮标示“当前”**，点击 **复制** 自动带入 `NR/LTE`、`PCI`、`ARFCN`、`Band`、`SCS` 全部参数，直接点应用即可锁定；
+- 修复了 `quectel.sh` 空值误报 `NR: LOCKED` 以及 4G LTE 邻区 `RSRP/RSRQ` 显示颠倒的小问题。
 3. **保留原厂分区并自动读取原厂 MAC**：
-   - `firmware` 分区严格限定在 `0x50000 ~ 0xfe0000`（`15936 KiB`），不覆盖末尾 `ledeinfo`（`0xfe0000`）与 `reserve`（`0xff0000`）；
-   - 通过 Linux 6.6 `nvmem-layout` 自动从 `ledeinfo@0x18` 读取原厂 MAC（LAN 自动为原 MAC，WAN 自动 +1），并从 `factory@0x0` 加载 MT7915D 无线校准 EEPROM。
+- `firmware` 分区严格限定在 `0x50000 ~ 0xfe0000`（`15936 KiB`），不覆盖末尾 `ledeinfo`（`0xfe0000`）与 `reserve`（`0xff0000`）；
+- 通过 Linux 6.6 `nvmem-layout` 自动从 `ledeinfo@0x18` 读取原厂 MAC（LAN 自动为原 MAC，WAN 自动 +1），并从 `factory@0x0` 加载 MT7915D 无线校准 EEPROM。
 4. **修复实机 5G 模组 GPIO 控制**：
-   - 正确导出实机引脚 `gpio-16`（`5gpower`）、`gpio-8`（`5greset`）、`gpio-7`（`5gfly`），并内置一键硬件断电重启命令 `/usr/bin/m01k21-modem-reset`。
+- 正确导出实机引脚 `gpio-16`（`5gpower`）、`gpio-8`（`5greset`）、`gpio-7`（`5gfly`），并内置一键硬件断电重启命令 `/usr/bin/m01k21-modem-reset`（USB 串口重枚举后自动重启 `ubus-at-daemon` 刷新 `/dev/ttyUSB2` 句柄）。
 5. **智能常亮状态灯与实体灯光键（取消高频闪烁）**：
-   - 内置开机自启服务 `/etc/init.d/m01k21-top-led`（每 15 秒通过 `ubus` 读取 QModem 状态，无串口冲突）：
-     - **顶部三色灯**：联网正常 = 蓝灯常亮，拨号/无 IP = 紫灯常亮，断网 = 红灯常亮；
-     - **网口上方实体灯光键（`gpio-12`）**：按一下即可一键切换“自动三色状态 / 彻底熄灭（夜间模式）”；
-     - **4G / 5G 指示灯**：按当前真实驻留制式点亮对应灯（信号 `RSRP ≥ -100 dBm` 蓝灯常亮，弱信号橙灯常亮）；
-     - **Wi-Fi 指示灯**：`link` 常亮，不随数据流量闪烁。
+- 内置开机自启服务 `/etc/init.d/m01k21-top-led`（每 15 秒通过 `ubus` 读取 QModem 状态，无串口冲突）：
+- **顶部三色灯**：联网正常 = 蓝灯常亮，拨号/无 IP = 紫灯常亮，断网 = 红灯常亮；
+- **网口上方实体灯光键（`gpio-12`）**：按一下即可一键切换“自动三色状态 / 彻底熄灭（夜间模式）”；
+- **4G / 5G 指示灯**：按当前真实驻留制式点亮对应灯（信号 `RSRP ≥ -100 dBm` 蓝灯常亮，弱信号橙灯常亮）；
+- **Wi-Fi 指示灯**：`link` 常亮，不随数据流量闪烁。
 6. **16MB 精简精选插件组合**（实测镜像 `13.06 MiB`，刷完 `/overlay` 仍余约 `2.2 MiB`）：
-   - 流量统计（`luci-app-nlbwmon`，已内置 `net.core.rmem_max=1048576` 消除缓冲区报错）
-   - 动态域名 DDNS（含阿里云 / Cloudflare 脚本）
-   - 计划重启（`luci-app-autoreboot`）
-   - 网页终端（`luci-app-ttyd`）
-   - UPnP（`luci-app-upnp`）
-   - WireGuard VPN（`luci-proto-wireguard` + `kmod-wireguard`）
-   - 多线负载均衡（`luci-app-mwan3`）
-   - 网络唤醒（`luci-app-wol`）
-   - SQM 智能流控（`luci-app-sqm`）
+- 流量统计（`luci-app-nlbwmon`，已内置 `net.core.rmem_max=1048576` 消除缓冲区报错）
+- 动态域名 DDNS（含阿里云 / Cloudflare 脚本）
+- 计划重启（`luci-app-autoreboot`）
+- 网页终端（`luci-app-ttyd`）
+- UPnP（`luci-app-upnp`）
+- WireGuard VPN（`luci-proto-wireguard` + `kmod-wireguard`）
+- 多线负载均衡（`luci-app-mwan3`）
+- 网络唤醒（`luci-app-wol`）
+- SQM 智能流控（`luci-app-sqm`）
 
 ---
 
@@ -71,8 +71,8 @@
 
 ### 准备工具
 - 本仓库 [Releases](https://github.com/gongmenghao270-a11y/openwrt-m01k21-qmodem/releases) 中的 `immortalwrt-ramips-mt7621-mesh_mk01k21-squashfs-sysupgrade.bin`；
-- 从 ROOter 社区自动构建目录 [ATurnOfTheNut ROOter Autobuilds](https://www.aturnofthenut.com/autobuilds/) 下载 `M01K21-GO*-AB22.zip`，解压获取配套的 `Factools.exe`、`huawen.ttf`、`Flash-MK01K21.pdf` 与 `uboot.bin`（PandoraBox 恢复版 U-Boot）。  
-  *(本仓库仅托管开源配置与补丁，不直接分发闭源工具与第三方 U-Boot 二进制文件。)*
+- 从 ROOter 社区自动构建目录 [ATurnOfTheNut ROOter Autobuilds](https://www.aturnofthenut.com/autobuilds/) 下载 `M01K21-GO*-AB22.zip`，解压获取配套的 `Factools.exe`、`huawen.ttf`、`Flash-MK01K21.pdf` 与 `uboot.bin`（PandoraBox 恢复版 U-Boot）。
+*(本仓库仅托管开源配置与补丁，不直接分发闭源工具与第三方 U-Boot 二进制文件。)*
 
 ### 步骤 1：免拆机开启临时 Telnet
 1. 电脑网线直连路由器 **LAN 口**，确认当前路由器管理 IP（默认通常为 `192.168.100.1` 或 `10.10.0.1`）。
@@ -97,9 +97,9 @@ dmesg | grep -iE "spi|nor|nand|gd25|mt7621|mt7915|Creating .* MTD"
 ### 步骤 4：刷入 PandoraBox 恢复版 U-Boot（关键步骤，严禁断电）
 1. 将 `uboot.bin`（196,608 字节）传至路由器 `/tmp/uboot.bin` 并核对 `sha256sum`。
 2. 执行写入并立即回读校验：
-   ```sh
-   mtd unlock u-boot && mtd write /tmp/uboot.bin u-boot && sha256sum /dev/mtd0
-   ```
+```sh
+mtd unlock u-boot && mtd write /tmp/uboot.bin u-boot && sha256sum /dev/mtd0
+```
 3. 确认 `/dev/mtd0` 的 SHA256 与 `/tmp/uboot.bin` **完全一致**后再进行下一步。*(刷入后原厂系统不再启动，属于正常现象。)*
 
 ### 步骤 5：进入恢复页刷入本仓库固件
@@ -112,7 +112,7 @@ dmesg | grep -iE "spi|nor|nand|gd25|mt7621|mt7915|Creating .* MTD"
 
 ### 常用维护命令（SSH / 网页终端 `ttyd`）
 - 硬件断电重启 5G 模组：`m01k21-modem-reset`
-- 手动全频段重扫 5G 邻区（约 25 秒，扫频期间短暂断网属模组硬件特性）：`m01k21-scan-5g`
+- 手动全频段重扫 5G 邻区（独立 `/dev/ttyUSB3`，90 秒超时兜底，不抢主串口）：`m01k21-scan-5g`
 
 ---
 
