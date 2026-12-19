@@ -10,31 +10,58 @@ STATE="/tmp/top_led_enabled"
 
 [ -f "$STATE" ] || echo 1 > "$STATE"
 
+FAIL_COUNT=0
+LAST_RSRP=""
+LAST_RSRP_UP=0
+
 set_led() {
-    local p="$1" v="$2"
+    local p="$1" v="$2" cur
     [ -d "$p" ] || return
-    echo none > "$p/trigger" 2>/dev/null
-    echo "$v" > "$p/brightness" 2>/dev/null
+    cur="$(cat "$p/brightness" 2>/dev/null)"
+    if [ "$cur" != "$v" ]; then
+        echo none > "$p/trigger" 2>/dev/null
+        echo "$v" > "$p/brightness" 2>/dev/null
+    fi
+}
+
+get_uptime_sec() {
+    awk '{print int($1)}' /proc/uptime 2>/dev/null || echo 0
 }
 
 update_cellular_leds() {
+    [ -d /tmp/qscan.lock.d ] && return
     [ -f /tmp/qscan.lock ] && return
-    local sec json mode rsrp
+    local sec json mode rsrp now
     sec="$(uci show qmodem 2>/dev/null | sed -n 's/^qmodem\.\([^.=]*\)=modem-device$/\1/p' | head -n 1)"
     [ -n "$sec" ] || sec="2_1"
 
     json="$(ubus call qmodem cell_info "{\"config_section\":\"$sec\"}" 2>/dev/null)"
     mode="$(echo "$json" | awk '/"key": "network_mode"/{getline; gsub(/.*: "|",?/, ""); print; exit}')"
     rsrp="$(echo "$json" | awk '/"key": "RSRP"/{getline; gsub(/[^0-9-]/, ""); print; exit}')"
-    [ -n "$rsrp" ] || rsrp="-90"
+    now="$(get_uptime_sec)"
+
+    if [ -n "$rsrp" ]; then
+        LAST_RSRP="$rsrp"
+        LAST_RSRP_UP="$now"
+    elif [ -n "$LAST_RSRP" ] && [ $((now - LAST_RSRP_UP)) -le 60 ]; then
+        rsrp="$LAST_RSRP"
+    fi
 
     local b5=0 a5=0 b4=0 a4=0
     case "$mode" in
-        *5G*|*NR*|*ENDC*)
-            if [ "$rsrp" -ge -100 ] 2>/dev/null; then b5=1; else a5=1; fi
+        *5G*|*NR*|*EN-DC*|*ENDC*)
+            if [ -n "$rsrp" ] && [ "$rsrp" -ge -100 ] 2>/dev/null; then
+                b5=1
+            else
+                a5=1
+            fi
             ;;
         *LTE*|*4G*)
-            if [ "$rsrp" -ge -100 ] 2>/dev/null; then b4=1; else a4=1; fi
+            if [ -n "$rsrp" ] && [ "$rsrp" -ge -100 ] 2>/dev/null; then
+                b4=1
+            else
+                a4=1
+            fi
             ;;
     esac
 
@@ -54,18 +81,27 @@ update_top_led() {
     fi
 
     if ! ip -4 addr show dev wwan0_1 2>/dev/null | grep -q "inet " && \
+       ! ip -6 addr show dev wwan0_1 scope global 2>/dev/null | grep -q "inet6 " && \
        ! ip -4 addr show dev wan 2>/dev/null | grep -q "inet "; then
+        FAIL_COUNT=0
         set_led "$TOP_B" 1
         set_led "$TOP_R" 1
         return
     fi
 
-    if ping -c 1 -W 2 223.5.5.5 >/dev/null 2>&1 || ping -c 1 -W 2 119.29.29.29 >/dev/null 2>&1; then
+    if ping -c 1 -W 2 223.5.5.5 >/dev/null 2>&1 || \
+       ping -c 1 -W 2 119.29.29.29 >/dev/null 2>&1 || \
+       ping -6 -c 1 -W 2 2400:3200::1 >/dev/null 2>&1; then
+        FAIL_COUNT=0
         set_led "$TOP_B" 1
         set_led "$TOP_R" 0
     else
-        set_led "$TOP_B" 0
-        set_led "$TOP_R" 1
+        FAIL_COUNT=$((FAIL_COUNT + 1))
+        # Debounce: require 3 consecutive failed rounds (~45s) before turning red
+        if [ "$FAIL_COUNT" -ge 3 ]; then
+            set_led "$TOP_B" 0
+            set_led "$TOP_R" 1
+        fi
     fi
 }
 
@@ -74,6 +110,8 @@ update_once() {
     update_cellular_leds
 }
 
+trap 'update_top_led' USR1
+
 if [ "$1" = "once" ]; then
     update_once
     exit 0
@@ -81,5 +119,6 @@ fi
 
 while true; do
     update_once
-    sleep 15
+    sleep 15 &
+    wait $! 2>/dev/null
 done
