@@ -1,29 +1,41 @@
 #!/bin/sh
 # Safe AT+QSCAN=2,1 5G NR neighbor cell scanner for Quectel RM500Q-GL
-# Uses dedicated secondary AT port (/dev/ttyUSB3) to avoid colliding with ubus-at-daemon (/dev/ttyUSB2)
-DEFAULT_PORT="/dev/ttyUSB3"
-[ -c "$DEFAULT_PORT" ] || DEFAULT_PORT="/dev/ttyUSB2"
-PORT="${1:-$DEFAULT_PORT}"
-LOCK="/tmp/qscan.lock"
+# Dynamically picks the secondary AT port opposite qmodem's main at_port to reduce contention
 
-if [ -f "$LOCK" ]; then
-    OLD_PID="$(cat "$LOCK" 2>/dev/null)"
+MAIN_PORT="$(uci -q get qmodem.2_1.at_port)"
+if [ "$MAIN_PORT" = "/dev/ttyUSB3" ] && [ -c /dev/ttyUSB2 ]; then
+    DEFAULT_PORT="/dev/ttyUSB2"
+elif [ -c /dev/ttyUSB3 ]; then
+    DEFAULT_PORT="/dev/ttyUSB3"
+else
+    DEFAULT_PORT="/dev/ttyUSB2"
+fi
+PORT="${1:-$DEFAULT_PORT}"
+
+LOCK_DIR="/tmp/qscan.lock.d"
+LOCK_PID="$LOCK_DIR/pid"
+TMP_OUT="/tmp/neighborcell_nr.tmp.$$"
+
+# Atomic lock with stale-PID recovery
+if ! mkdir "$LOCK_DIR" 2>/dev/null; then
+    OLD_PID="$(cat "$LOCK_PID" 2>/dev/null)"
     if [ -n "$OLD_PID" ] && kill -0 "$OLD_PID" 2>/dev/null; then
         echo "m01k21-scan-5g is already running (pid $OLD_PID)"
         exit 0
     fi
-    rm -f "$LOCK"
+    rm -rf "$LOCK_DIR"
+    mkdir "$LOCK_DIR" 2>/dev/null || exit 0
 fi
 
-echo "$$" > "$LOCK"
-trap 'rm -f "$LOCK" /tmp/neighborcell_nr.tmp' EXIT INT TERM
+echo "$$" > "$LOCK_PID"
+trap 'rm -rf "$LOCK_DIR" "$TMP_OUT"' EXIT INT TERM
 
-tom_modem -d "$PORT" -t 90 -o a -c "AT+QSCAN=2,1" > /tmp/neighborcell_nr.tmp 2>/dev/null
-if grep -q "+QSCAN:" /tmp/neighborcell_nr.tmp 2>/dev/null; then
-    mv -f /tmp/neighborcell_nr.tmp /tmp/neighborcell_nr
+tom_modem -d "$PORT" -t 90 -o a -c "AT+QSCAN=2,1" > "$TMP_OUT" 2>/dev/null
+if grep -q "+QSCAN:" "$TMP_OUT" 2>/dev/null; then
+    mv -f "$TMP_OUT" /tmp/neighborcell_nr
     COUNT="$(grep -c "+QSCAN:" /tmp/neighborcell_nr 2>/dev/null)"
     echo "Scan complete via $PORT: found $COUNT cells (cached to /tmp/neighborcell_nr)"
 else
-    rm -f /tmp/neighborcell_nr.tmp
+    rm -f "$TMP_OUT"
     echo "Scan finished via $PORT: no +QSCAN cells returned"
 fi
