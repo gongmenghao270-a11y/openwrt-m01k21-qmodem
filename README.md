@@ -28,7 +28,8 @@
 2. **全中文 QModem（`FUjr/QModem`）**：
 - 集成新版纯 JS 前端 `luci-app-qmodem-next` + `quectel_cm_5G`，补全中文菜单栏翻译；
 - **修复移远 RM500Q-GL 5G 邻区扫描与一键锁小区**：新增 `/usr/bin/m01k21-scan-5g`（使用独立串口 `/dev/ttyUSB3` 执行 `AT+QSCAN=2,1` 并缓存至 `/tmp/neighborcell_nr`，内置 90 秒超时与 PID 锁防重入，避免与主串口 `ubus-at-daemon` 冲突；网页端邻区查询为只读缓存读取，避免 XHR 超时与反复断网）；列表自动将**当前连接的服务小区置顶并高亮标示“当前”**，点击 **复制** 自动带入 `NR/LTE`、`PCI`、`ARFCN`、`Band`、`SCS` 全部参数，直接点应用即可锁定；
-- 修复了 `quectel.sh` 空值误报 `NR: LOCKED` 以及 4G LTE 邻区 `RSRP/RSRQ` 显示颠倒的小问题。
+- 修复了 `quectel.sh` 空值误报 `NR: LOCKED` 以及 4G LTE 邻区 `RSRP/RSRQ` 显示颠倒的小问题；
+- **修复 16MB SPI NOR（JFFS2）下 `qmodem-smsd` 短信服务崩溃**：默认将短信 SQLite 数据库路径改为内存盘 `/tmp/qmodem/sms.sqlite3`，避开 JFFS2 不支持 SQLite WAL `mmap()` 导致的崩溃，同时减少 NOR 闪存擦写损耗。
 3. **保留原厂分区并自动读取原厂 MAC**：
 - `firmware` 分区严格限定在 `0x50000 ~ 0xfe0000`（`15936 KiB`），不覆盖末尾 `ledeinfo`（`0xfe0000`）与 `reserve`（`0xff0000`）；
 - 通过 Linux 6.6 `nvmem-layout` 自动从 `ledeinfo@0x18` 读取原厂 MAC（LAN 自动为原 MAC，WAN 自动 +1），并从 `factory@0x0` 加载 MT7915D 无线校准 EEPROM。
