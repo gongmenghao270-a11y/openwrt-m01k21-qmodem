@@ -367,6 +367,8 @@ assert qmi_hits > 0, "quectel_QMI_WWAN/src/qmi_wwan_q.c not found"
 # R2: modem_dial.sh QMI bounded backoff + dial_log 256 KiB cap
 dial_hits = 0
 for f in root.rglob("modem_dial.sh"):
+    if "/cmds/" in str(f):
+        continue
     txt = f.read_text(encoding="utf-8", errors="ignore")
     old_block = (
         '    cmd_line="$cmd_line -f $log_file"\n'
