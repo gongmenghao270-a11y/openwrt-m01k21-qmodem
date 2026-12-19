@@ -4,36 +4,70 @@
 
 PWR="/sys/class/gpio/5gpower/value"
 RST="/sys/class/gpio/5greset/value"
+LOCK_DIR="/tmp/m01k21-modem-reset.lock.d"
+LOCK_PID="$LOCK_DIR/pid"
 
 if [ ! -w "$PWR" ]; then
     echo "Error: $PWR not found or not writable." >&2
     exit 1
 fi
 
+if ! mkdir "$LOCK_DIR" 2>/dev/null; then
+    OLD_PID="$(cat "$LOCK_PID" 2>/dev/null)"
+    if [ -n "$OLD_PID" ] && kill -0 "$OLD_PID" 2>/dev/null; then
+        echo "Error: m01k21-modem-reset is already running (pid $OLD_PID)." >&2
+        exit 1
+    fi
+    rm -rf "$LOCK_DIR"
+    mkdir "$LOCK_DIR" 2>/dev/null || exit 1
+fi
+echo "$$" > "$LOCK_PID"
+
+cleanup() {
+    # Ensure modem power is restored on unexpected termination
+    [ -w "$PWR" ] && echo 0 > "$PWR" 2>/dev/null
+    rm -rf "$LOCK_DIR"
+}
+trap cleanup EXIT INT TERM
+
 echo "Powering off 5G modem (gpio-16 -> 1)..."
-echo 1 > "$PWR"
+echo 1 > "$PWR" || exit 1
 sleep 3
 
 echo "Powering on 5G modem (gpio-16 -> 0)..."
-echo 0 > "$PWR"
+echo 0 > "$PWR" || exit 1
 sleep 1
 
 if [ -w "$RST" ]; then
     echo 0 > "$RST"
 fi
 
-echo "Waiting for USB AT ports to re-enumerate..."
+echo "Waiting for USB QMI and AT ports to re-enumerate..."
 i=0
-while [ "$i" -lt 25 ]; do
-    [ -c /dev/ttyUSB2 ] && break
+READY=0
+while [ "$i" -lt 30 ]; do
+    if [ -c /dev/cdc-wdm0 ] && { [ -c /dev/ttyUSB2 ] || [ -c /dev/ttyUSB3 ]; }; then
+        READY=1
+        break
+    fi
     sleep 1
     i=$((i + 1))
 done
 
-if [ -x /etc/init.d/ubus-at-daemon ]; then
-    sleep 2
-    /etc/init.d/ubus-at-daemon restart >/dev/null 2>&1
-    echo "Restarted ubus-at-daemon to refresh /dev/ttyUSB2 handle."
+if [ "$READY" != "1" ]; then
+    echo "Error: timed out waiting for /dev/cdc-wdm0 and AT ports after 30s." >&2
+    exit 2
 fi
 
-echo "Done. Modem re-enumerated and ready."
+if [ -x /etc/init.d/ubus-at-daemon ]; then
+    sleep 2
+    if /etc/init.d/ubus-at-daemon restart >/dev/null 2>&1; then
+        echo "Restarted ubus-at-daemon to refresh AT port handles."
+    else
+        echo "Warning: ubus-at-daemon restart returned non-zero." >&2
+        exit 3
+    fi
+fi
+
+echo "Done. Modem re-enumerated (QMI + AT ready)."
+exit 0
