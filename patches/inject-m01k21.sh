@@ -161,8 +161,8 @@ for qsh in root.rglob("vendor/quectel.sh"):
         if [ ! -s /tmp/neighborcell_nr ]; then
             (/usr/bin/m01k21-scan-5g >/dev/null 2>&1 &)
             nr_scanning=1
-        elif [ -f /tmp/qscan.lock ]; then
-            old_pid="$(cat /tmp/qscan.lock 2>/dev/null)"
+        elif [ -f /tmp/qscan.lock.d/pid ]; then
+            old_pid="$(cat /tmp/qscan.lock.d/pid 2>/dev/null)"
             [ -n "$old_pid" ] && kill -0 "$old_pid" 2>/dev/null && nr_scanning=1
         fi
         json_add_boolean "nr_scanning" "$nr_scanning"
@@ -197,8 +197,17 @@ for qsh in root.rglob("vendor/quectel.sh"):
     fi'''
     assert anchor in txt, f"Neighborcell anchor not found in {qsh}"
     txt = txt.replace(anchor, qscan_block, 1)
+    # 5e. Guard lockcell_qualcomm boot hook persistence: only save hook if AT command returned OK without ERROR
+    hook_old = '        qmodem_lockcell_boot_hook_sync "$config_section" "$en_boot_hook" "$lockcell_boot_cmd"'
+    hook_new = (
+        '        if echo "$res" | grep -q "OK" && ! echo "$res" | grep -qi "ERROR"; then\n'
+        '            qmodem_lockcell_boot_hook_sync "$config_section" "$en_boot_hook" "$lockcell_boot_cmd"\n'
+        '        fi'
+    )
+    assert hook_old in txt, f"lockcell_qualcomm boot hook line not found in {qsh}"
+    txt = txt.replace(hook_old, hook_new, 1)
     qsh.write_text(txt, encoding="utf-8")
-    print(f"Patched serving cell + 5G QSCAN + lock status + LTE RSRP/RSRQ in {qsh}")
+    print(f"Patched serving cell + 5G QSCAN + lock status + lockcell hook guard in {qsh}")
 PY
 
 # 6. Patch luci-app-qmodem-next config_advanced.js:
@@ -242,11 +251,16 @@ for js in root.rglob("config_advanced.js"):
         r"\1 if (inputs.scs && cellInfo.scs !== undefined && cellInfo.scs !== '') { inputs.scs.value = cellInfo.scs.toString(); }",
         txt, count=1
     )
-    # 5. One-click auto-poll refresh while background 5G scan runs on /dev/ttyUSB3
+    # 5. One-click auto-poll refresh while background 5G scan runs (also handle empty-list + real lockcell error check)
     txt, n6 = re.subn(
+        r"if\s*\(nrCells\.length\s*===\s*0\s*&&\s*lteCells\.length\s*===\s*0\)\s*\{",
+        "if (nrCells.length === 0 && lteCells.length === 0 && !result.nr_scanning) {",
+        txt, count=1
+    )
+    txt, n7 = re.subn(
         r"dom\.content\(neighborList,\s*container\);\s*scanButton\.disabled\s*=\s*false;\s*scanButton\.textContent\s*=\s*_\('Scan Neighbor Cells'\);",
         "if (result.nr_scanning) {\n"
-        "\t\t\tcontainer.insertBefore(E('div', { 'class': 'alert-message info', 'style': 'margin-bottom:10px;' }, '正在通过副串口后台扫描周边 5G 邻区（约 15~25 秒，不断网），完成后将自动刷新列表...'), container.firstChild);\n"
+        "\t\t\tcontainer.insertBefore(E('div', { 'class': 'alert-message info', 'style': 'margin-bottom:10px;' }, '正在后台扫描周边 5G 邻区（约 15~25 秒，期间可能短暂影响速率），完成后将自动刷新列表...'), container.firstChild);\n"
         "\t\t\tdom.content(neighborList, container);\n"
         "\t\t\tscanButton.disabled = true;\n"
         "\t\t\tscanButton.textContent = '正在后台扫描 5G 邻区...';\n"
@@ -267,11 +281,143 @@ for js in root.rglob("config_advanced.js"):
         "\t\t}",
         txt, count=1
     )
-    assert all(n == 1 for n in (n1, n2, n3, n4, n5, n6)), f"JS patch count mismatch in {js}: {(n1, n2, n3, n4, n5, n6)}"
+    # 6. Check actual AT result in setNeighborCell (unlock & apply) so ERROR does not show fake success
+    txt, n8 = re.subn(
+        r"if\s*\(result\)\s*\{\s*ui\.addNotification\(null,\s*E\('p',\s*_\('Cell unlocked successfully'\)\),\s*'success'\);",
+        "var _uRaw = JSON.stringify(result || '');\n\t\t\t\t\tif (result && !/ERROR|Failed/i.test(_uRaw)) {\n\t\t\t\t\t\tui.addNotification(null, E('p', _('Cell unlocked successfully')), 'success');",
+        txt, count=1
+    )
+    txt, n9 = re.subn(
+        r"if\s*\(result\)\s*\{\s*ui\.addNotification\(null,\s*E\('p',\s*_\('Lock cell configuration applied successfully'\)\),\s*'success'\);",
+        "var _lRaw = JSON.stringify(result || '');\n\t\t\t\t\tif (result && !/ERROR|Failed/i.test(_lRaw)) {\n\t\t\t\t\t\tui.addNotification(null, E('p', _('Lock cell configuration applied successfully')), 'success');",
+        txt, count=1
+    )
+    assert all(n == 1 for n in (n1, n2, n3, n4, n5, n6, n7, n8, n9)), f"JS patch count mismatch in {js}: {(n1, n2, n3, n4, n5, n6, n7, n8, n9)}"
     js.write_text(txt, encoding="utf-8")
     patched += 1
-    print(f"Patched serving-cell highlight & full Copy auto-fill in {js}")
+    print(f"Patched serving-cell highlight, auto-poll, and lockcell error check in {js}")
 assert patched > 0, "config_advanced.js not found in feeds/qmodem"
+PY
+
+# 6c. Patch QModem core fixes (v1.0.5):
+#     - S1: qmodem_smsd default sms_auto_delete_from_sim = "0" (preserve SIM originals on tmpfs DB)
+#     - N1: quectel_CM_5G_M IPv6 address add with noprefixroute (prevent wwan0_1 vs br-lan /64 route conflict)
+#     - N2: qmi_wwan_q QMAP RX ceiling >= 1500 decoupled from TX MTU + skip_pkt instead of aborting aggregate frame
+#     - R2: modem_dial.sh QMI bounded retry backoff (5->15->30->60s) + dial_log 256 KiB cap
+python3 - "${OPENWRT_DIR}/feeds/qmodem" <<'PY'
+import re, sys, pathlib
+root = pathlib.Path(sys.argv[1])
+
+# S1: qmodem_smsd main.c
+smsd_hits = 0
+for f in root.rglob("main.c"):
+    if "qmodem_smsd" not in str(f):
+        continue
+    txt = f.read_text(encoding="utf-8", errors="ignore")
+    new_txt, n = re.subn(
+        r'"sms_auto_delete_from_sim"\s*,\s*"1"',
+        '"sms_auto_delete_from_sim", "0"',
+        txt, count=1
+    )
+    assert n == 1, f"S1 sms_auto_delete_from_sim default not found in {f}"
+    f.write_text(new_txt, encoding="utf-8")
+    smsd_hits += 1
+    print(f"Patched S1 (sms_auto_delete_from_sim default=0) in {f}")
+assert smsd_hits > 0, "qmodem_smsd/src/main.c not found"
+
+# N1: quectel_CM_5G_M udhcpc.c
+cm_hits = 0
+for f in root.rglob("udhcpc.c"):
+    if "quectel_CM_5G_M" not in str(f):
+        continue
+    txt = f.read_text(encoding="utf-8", errors="ignore")
+    old = 'snprintf(shell_cmd, sizeof(shell_cmd), "ip -%d address add %s/%u dev %s", 6, ip, prefix, ifname);'
+    new = 'snprintf(shell_cmd, sizeof(shell_cmd), "ip -%d address add %s/%u dev %s noprefixroute", 6, ip, prefix, ifname);'
+    assert old in txt, f"N1 IPv6 address add line not found in {f}"
+    f.write_text(txt.replace(old, new, 1), encoding="utf-8")
+    cm_hits += 1
+    print(f"Patched N1 (IPv6 noprefixroute) in {f}")
+assert cm_hits > 0, "quectel_CM_5G_M/src/udhcpc.c not found"
+
+# N2: quectel_QMI_WWAN qmi_wwan_q.c
+qmi_hits = 0
+for f in root.rglob("qmi_wwan_q.c"):
+    if "quectel_QMI_WWAN" not in str(f):
+        continue
+    txt = f.read_text(encoding="utf-8", errors="ignore")
+    new_txt, n = re.subn(
+        r'if\s*\(skb_len\s*>\s*qmap_net->mtu\)\s*\{\s*'
+        r'dev_info\(dev,\s*"drop skb_len=%x larger than mtu=%d\\n",\s*skb_len,\s*qmap_net->mtu\);\s*'
+        r'goto error_pkt;\s*\}',
+        '{\n'
+        '\t\t\tunsigned int rx_mtu_limit = qmap_net->mtu < 1500 ? 1500 : qmap_net->mtu;\n'
+        '\t\t\tif (skb_len > rx_mtu_limit) {\n'
+        '\t\t\t\tdev_info(dev, "drop skb_len=%u larger than rx_limit=%u (mtu=%d)\\n", skb_len, rx_mtu_limit, qmap_net->mtu);\n'
+        '\t\t\t\tgoto skip_pkt;\n'
+        '\t\t\t}\n'
+        '\t\t}',
+        txt
+    )
+    assert n >= 1, f"N2 qmap_net->mtu check not found in {f}"
+    f.write_text(new_txt, encoding="utf-8")
+    qmi_hits += 1
+    print(f"Patched N2 (QMAP RX ceiling >= 1500 + skip_pkt, {n} site(s)) in {f}")
+assert qmi_hits > 0, "quectel_QMI_WWAN/src/qmi_wwan_q.c not found"
+
+# R2: modem_dial.sh QMI bounded backoff + dial_log 256 KiB cap
+dial_hits = 0
+for f in root.rglob("modem_dial.sh"):
+    txt = f.read_text(encoding="utf-8", errors="ignore")
+    old_block = (
+        '    cmd_line="$cmd_line -f $log_file"\n'
+        '    while true; do\n'
+        '        m_debug "dialing: $cmd_line"\n'
+        '        $cmd_line &\n'
+        '        local cm_pid=$!\n'
+        '        echo "$cm_pid" > "${MODEM_RUNDIR}/${modem_config}_dir/$modem_config.pid"\n'
+        '        awk \'{print $22}\' "/proc/$cm_pid/stat" > "${MODEM_RUNDIR}/${modem_config}_dir/cm.start"\n'
+        '        m_debug "pid: $!"\n'
+        '        wait "$cm_pid"\n'
+        '        [ "$(cat "$MODEM_RUNDIR/${modem_config}_dir/generation" 2>/dev/null)" = "$QMODEM_GENERATION" ] || return\n'
+        '        sleep 5\n'
+        '        m_debug "quectel-CM exited, retrying dial"\n'
+        '    done'
+    )
+    new_block = (
+        '    cmd_line="$cmd_line -f $log_file"\n'
+        '    local retry_wait=5\n'
+        '    while true; do\n'
+        '        if [ -f "$log_file" ] && [ "$(wc -c < "$log_file" 2>/dev/null || echo 0)" -gt 262144 ]; then\n'
+        '            tail -c 131072 "$log_file" > "${log_file}.tmp" 2>/dev/null && mv -f "${log_file}.tmp" "$log_file"\n'
+        '        fi\n'
+        '        local start_up="$(awk \'{print int($1)}\' /proc/uptime 2>/dev/null || echo 0)"\n'
+        '        m_debug "dialing: $cmd_line"\n'
+        '        $cmd_line &\n'
+        '        local cm_pid=$!\n'
+        '        echo "$cm_pid" > "${MODEM_RUNDIR}/${modem_config}_dir/$modem_config.pid"\n'
+        '        awk \'{print $22}\' "/proc/$cm_pid/stat" > "${MODEM_RUNDIR}/${modem_config}_dir/cm.start"\n'
+        '        m_debug "pid: $!"\n'
+        '        wait "$cm_pid"\n'
+        '        [ "$(cat "$MODEM_RUNDIR/${modem_config}_dir/generation" 2>/dev/null)" = "$QMODEM_GENERATION" ] || return\n'
+        '        local end_up="$(awk \'{print int($1)}\' /proc/uptime 2>/dev/null || echo 0)"\n'
+        '        if [ $((end_up - start_up)) -ge 600 ]; then\n'
+        '            retry_wait=5\n'
+        '        else\n'
+        '            case "$retry_wait" in\n'
+        '                5) retry_wait=15 ;;\n'
+        '                15) retry_wait=30 ;;\n'
+        '                *) retry_wait=60 ;;\n'
+        '            esac\n'
+        '        fi\n'
+        '        m_debug "quectel-CM exited, retrying dial in ${retry_wait}s"\n'
+        '        sleep "$retry_wait"\n'
+        '    done'
+    )
+    assert old_block in txt, f"R2 qmi_dial loop not found in {f}"
+    f.write_text(txt.replace(old_block, new_block, 1), encoding="utf-8")
+    dial_hits += 1
+    print(f"Patched R2 (QMI backoff + 256KiB dial_log cap) in {f}")
+assert dial_hits > 0, "modem_dial.sh not found"
 PY
 
 # 6b. Patch luci-theme-argon cascade.css so ImmortalWrt 24.10 ui.addNotification Dismiss button fades out and removes cleanly
