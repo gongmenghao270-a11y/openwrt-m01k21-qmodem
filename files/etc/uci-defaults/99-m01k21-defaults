@@ -1,5 +1,5 @@
 #!/bin/sh
-# Default solid Wi-Fi LED, smart 4G/5G/Top LED daemon, and dual HTTP+HTTPS uhttpd setup for MESH+ M01K21
+# Default solid Wi-Fi LED, smart 4G/5G/Top LED daemon, dual HTTP+HTTPS, Argon, SMS & nlbwmon defaults for MESH+ M01K21
 
 # 1. Configure Wi-Fi LED as solid link-only (no tx/rx blinking); 4G/5G & Top LEDs are managed by m01k21-top-led
 uci -q batch <<'EOF'
@@ -30,12 +30,23 @@ if [ -d /www/luci-static/argon ]; then
     uci commit luci
 fi
 
-# 4. Store qmodem-smsd SQLite DB on tmpfs (/tmp/qmodem/sms.sqlite3)
+# 4. Store qmodem-smsd SQLite DB on tmpfs (/tmp/qmodem/sms.sqlite3) without deleting any legacy DB
 # JFFS2 on 16MB SPI NOR does not support writable MAP_SHARED mmap() required by SQLite WAL mode
 if [ -f /etc/config/qmodem_sms ]; then
-    uci set qmodem_sms.main.database='/tmp/qmodem/sms.sqlite3'
-    uci commit qmodem_sms
-    rm -f /etc/qmodem/sms.sqlite3*
+    cur_db="$(uci -q get qmodem_sms.main.database)"
+    if [ -z "$cur_db" ] || [ "$cur_db" = "/etc/qmodem/sms.sqlite3" ]; then
+        uci set qmodem_sms.main.database='/tmp/qmodem/sms.sqlite3'
+        uci commit qmodem_sms
+    fi
+fi
+
+# 5. Align nlbwmon netlink_buffer_size to 2 MiB (matches net.core.rmem_max=2097152)
+if [ -f /etc/config/nlbwmon ]; then
+    cur_buf="$(uci -q get nlbwmon.@nlbwmon[0].netlink_buffer_size)"
+    if [ -z "$cur_buf" ] || [ "$cur_buf" = "524288" ]; then
+        uci set nlbwmon.@nlbwmon[0].netlink_buffer_size='2097152'
+        uci commit nlbwmon
+    fi
 fi
 
 exit 0
