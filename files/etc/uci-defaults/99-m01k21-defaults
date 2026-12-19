@@ -30,4 +30,12 @@ if [ -d /www/luci-static/argon ]; then
     uci commit luci
 fi
 
+# 4. Store qmodem-smsd SQLite DB on tmpfs (/tmp/qmodem/sms.sqlite3)
+# JFFS2 on 16MB SPI NOR does not support writable MAP_SHARED mmap() required by SQLite WAL mode
+if [ -f /etc/config/qmodem_sms ]; then
+    uci set qmodem_sms.main.database='/tmp/qmodem/sms.sqlite3'
+    uci commit qmodem_sms
+    rm -f /etc/qmodem/sms.sqlite3*
+fi
+
 exit 0
