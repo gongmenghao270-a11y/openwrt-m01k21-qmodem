@@ -30,7 +30,14 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-echo "Powering off 5G modem (gpio-16 -> 1)..."
+SEC="$(uci show qmodem 2>/dev/null | sed -n 's/^qmodem\.\([^.=]*\)=modem-device$/\1/p' | head -n 1)"
+[ -n "$SEC" ] || SEC="2_1"
+MODEM_PATH="$(uci -q get "qmodem.${SEC}.path")"
+MODEM_PATH="${MODEM_PATH%/}"
+[ -n "$MODEM_PATH" ] || MODEM_PATH="/sys/bus/usb/devices/2-1"
+OLD_DEVNUM="$(cat "${MODEM_PATH}/devnum" 2>/dev/null)"
+
+echo "Powering off 5G modem (gpio-16 -> 1, path=${MODEM_PATH}, old_devnum=${OLD_DEVNUM:-none})..."
 echo 1 > "$PWR" || exit 1
 sleep 3
 
@@ -42,32 +49,63 @@ if [ -w "$RST" ]; then
     echo 0 > "$RST"
 fi
 
-echo "Waiting for USB QMI and AT ports to re-enumerate..."
+echo "Waiting for same-slot USB re-enumeration (QMI + AT nodes under ${MODEM_PATH})..."
 i=0
 READY=0
-while [ "$i" -lt 30 ]; do
-    if [ -c /dev/cdc-wdm0 ] && { [ -c /dev/ttyUSB2 ] || [ -c /dev/ttyUSB3 ]; }; then
-        READY=1
-        break
+NEW_DEVNUM=""
+QMI_DEV=""
+AT_CANDS=""
+while [ "$i" -lt 35 ]; do
+    if [ -d "$MODEM_PATH" ]; then
+        NEW_DEVNUM="$(cat "${MODEM_PATH}/devnum" 2>/dev/null)"
+        if [ -n "$NEW_DEVNUM" ] && [ "$NEW_DEVNUM" != "$OLD_DEVNUM" ]; then
+            QMI_DEV="$(find "$MODEM_PATH" -maxdepth 4 -name 'cdc-wdm*' 2>/dev/null | head -n 1)"
+            AT_CANDS="$(find "$MODEM_PATH" -maxdepth 4 -name 'ttyUSB*' 2>/dev/null | sort)"
+            if [ -n "$QMI_DEV" ] && [ -n "$AT_CANDS" ]; then
+                QMI_NODE="/dev/$(basename "$QMI_DEV")"
+                if [ -c "$QMI_NODE" ]; then
+                    READY=1
+                    break
+                fi
+            fi
+        fi
     fi
     sleep 1
     i=$((i + 1))
 done
 
 if [ "$READY" != "1" ]; then
-    echo "Error: timed out waiting for /dev/cdc-wdm0 and AT ports after 30s." >&2
+    echo "Error: timed out after 35s waiting for new USB enumeration (QMI + AT) under ${MODEM_PATH}." >&2
     exit 2
 fi
+
+echo "Hardware enumerated: devnum=${NEW_DEVNUM}, qmi=${QMI_NODE}"
 
 if [ -x /etc/init.d/ubus-at-daemon ]; then
     sleep 2
     if /etc/init.d/ubus-at-daemon restart >/dev/null 2>&1; then
-        echo "Restarted ubus-at-daemon to refresh AT port handles."
+        echo "Restarted ubus-at-daemon to refresh AT handles."
     else
-        echo "Warning: ubus-at-daemon restart returned non-zero." >&2
+        echo "Error: ubus-at-daemon restart failed." >&2
         exit 3
     fi
 fi
 
-echo "Done. Modem re-enumerated (QMI + AT ready)."
+# Verify at least one AT port belonging to this modem actually responds OK to ATI
+AT_OK=""
+for p in $AT_CANDS; do
+    node="/dev/$(basename "$p")"
+    [ -c "$node" ] || continue
+    if tom_modem -d "$node" -t 3 -c "ATI" 2>/dev/null | grep -q "OK"; then
+        AT_OK="$node"
+        break
+    fi
+done
+
+if [ -z "$AT_OK" ]; then
+    echo "Error: USB enumerated (devnum=${NEW_DEVNUM}) but no AT port responded OK." >&2
+    exit 4
+fi
+
+echo "Done. Hardware enumerated and AT responsive (${AT_OK}). Cellular IPv4/IPv6 typically recovers within 50-65s."
 exit 0
