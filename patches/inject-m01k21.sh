@@ -349,13 +349,15 @@ for f in root.rglob("qmi_wwan_q.c"):
         r'if\s*\(skb_len\s*>\s*qmap_net->mtu\)\s*\{\s*'
         r'dev_info\(dev,\s*"drop skb_len=%x larger than mtu=%d\\n",\s*skb_len,\s*qmap_net->mtu\);\s*'
         r'goto error_pkt;\s*\}',
-        '{\n'
-        '\t\t\tunsigned int rx_mtu_limit = qmap_net->mtu < 1500 ? 1500 : qmap_net->mtu;\n'
-        '\t\t\tif (skb_len > rx_mtu_limit) {\n'
-        '\t\t\t\tdev_info(dev, "drop skb_len=%u larger than rx_limit=%u (mtu=%d)\\n", skb_len, rx_mtu_limit, qmap_net->mtu);\n'
-        '\t\t\t\tgoto skip_pkt;\n'
-        '\t\t\t}\n'
-        '\t\t}',
+        lambda _m: (
+            '{\n'
+            '\t\t\tunsigned int rx_mtu_limit = qmap_net->mtu < 1500 ? 1500 : qmap_net->mtu;\n'
+            '\t\t\tif (skb_len > rx_mtu_limit) {\n'
+            '\t\t\t\tdev_info(dev, "drop skb_len=%u larger than rx_limit=%u (mtu=%d)\\n", skb_len, rx_mtu_limit, qmap_net->mtu);\n'
+            '\t\t\t\tgoto skip_pkt;\n'
+            '\t\t\t}\n'
+            '\t\t}'
+        ),
         txt
     )
     assert n >= 1, f"N2 qmap_net->mtu check not found in {f}"
