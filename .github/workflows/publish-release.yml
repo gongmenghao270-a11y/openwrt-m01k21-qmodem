@@ -6,15 +6,12 @@ on:
       run_id:
         description: 'Workflow Run ID to publish'
         required: true
-        default: '50244059824'
       tag:
-        description: 'Release tag name'
+        description: 'Release tag name (e.g. v1.0.6)'
         required: true
-        default: 'v1.0.1'
       title:
         description: 'Release title'
         required: true
-        default: 'v1.0.1 — MESH+ M01K21 ImmortalWrt 24.10 + QModem 完全体'
 
 jobs:
   publish:
@@ -32,26 +29,25 @@ jobs:
           gh run download "${{ inputs.run_id }}" --repo "${{ github.repository }}" --dir dist
           find dist -type f -exec ls -lh {} \;
 
-      - name: Create GitHub Release ${{ inputs.tag }}
+      - name: Verify artifacts and create GitHub Release ${{ inputs.tag }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           BIN=$(find dist -name "*mesh_mk01k21*sysupgrade.bin" | head -n 1)
           SUM=$(find dist -name "SHA256SUMS.txt" | head -n 1)
-          test -n "${BIN}" || { echo "sysupgrade.bin not found"; exit 1; }
+          MAN=$(find dist -name "BUILD_MANIFEST.txt" | head -n 1)
+          test -n "${BIN}" || { echo "ERROR: sysupgrade.bin not found"; exit 1; }
+          test -n "${SUM}" || { echo "ERROR: SHA256SUMS.txt not found"; exit 1; }
           SHA=$(sha256sum "${BIN}" | awk '{print $1}')
+          grep -q "${SHA}" "${SUM}" || { echo "ERROR: SHA256 mismatch between bin and SHA256SUMS.txt"; exit 1; }
           cat <<EOF > notes.md
-          适用于 **MESH+ M01K21（MT7621A + 16MB SPI NOR \`gd25q128\` + MT7915D + Quectel RM500Q-GL）** 的实机验证完全体固件。
+          适用于 **MESH+ M01K21（MT7621A + 16MB SPI NOR `gd25q128` + MT7915D + Quectel RM500Q-GL）** 的 ImmortalWrt 24.10 + QModem 固件构建。
 
-          ### 相对 v1.0.0 新增固化
-          - **默认双开 HTTP（80）+ HTTPS（443）**（不强制跳转，自动生成证书）
-          - **QModem 邻区页当前连接小区置顶高亮**：自动识别当前 5G/4G 服务小区，置顶并标示橙色 **当前** 标签与浅绿高亮行
-          - **一键复制全参数锁小区**：点击 **复制** 自动带入 \`NR/LTE\`、\`PCI\`、\`ARFCN\`、\`Band\`、\`SCS\` 全部参数，直接点应用即可锁定
-
-          ### 校验信息
-          - \`SHA256\`: \`${SHA}\`
+          ### 校验与追溯
+          - `SHA256`: `${SHA}`
+          - 随附 `SHA256SUMS.txt` 与 `BUILD_MANIFEST.txt`（记录本次构建的上游提交与完整软件包清单）
           EOF
-          gh release create "${{ inputs.tag }}" "${BIN}" ${SUM:+"${SUM}"} \
+          gh release create "${{ inputs.tag }}" "${BIN}" "${SUM}" ${MAN:+"${MAN}"} \
             --repo "${{ github.repository }}" \
             --title "${{ inputs.title }}" \
             --notes-file notes.md \
