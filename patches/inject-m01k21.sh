@@ -197,17 +197,74 @@ for qsh in root.rglob("vendor/quectel.sh"):
     fi'''
     assert anchor in txt, f"Neighborcell anchor not found in {qsh}"
     txt = txt.replace(anchor, qscan_block, 1)
-    # 5e. Guard lockcell_qualcomm boot hook persistence: only save hook if AT command returned OK without ERROR
-    hook_old = '        qmodem_lockcell_boot_hook_sync "$config_section" "$en_boot_hook" "$lockcell_boot_cmd"'
-    hook_new = (
-        '        if echo "$res" | grep -q "OK" && ! echo "$res" | grep -qi "ERROR"; then\n'
-        '            qmodem_lockcell_boot_hook_sync "$config_section" "$en_boot_hook" "$lockcell_boot_cmd"\n'
-        '        fi'
+    # 5e. Lockcell readback verification + boot hook guard in lockcell_qualcomm (v1.0.6)
+    lock_fn_old = (
+        'lockcell_qualcomm(){\n'
+        '    if [ -z "$pci" ] && [ -z "$arfcn" ]; then\n'
+        '        res1=$(cmd_qnwlock_unlock "$at_port" "common/5g")\n'
+        '        res2=$(cmd_qnwlock_unlock "$at_port" "common/4g")\n'
+        '        res=$res1,$res2\n'
+        '        qmodem_lockcell_boot_hook_clear "$config_section"\n'
+        '    else\n'
+        '        lock4g="AT+QNWLOCK=\\"common/4g\\",1,$arfcn,$pci"\n'
+        '        locknr="AT+QNWLOCK=\\"common/5g\\",$pci,$arfcn,$(get_scs $scs),$band"\n'
+        '        if [ $rat = "1" ]; then\n'
+        '            lockcell_boot_cmd="$locknr"\n'
+        '            res=$(cmd_qnwlock_set "$at_port" "common/5g" "$pci,$arfcn,$(get_scs $scs),$band")\n'
+        '        else\n'
+        '            lockcell_boot_cmd="$lock4g"\n'
+        '            res=$(cmd_qnwlock_set "$at_port" "common/4g" "1,$arfcn,$pci")\n'
+        '        fi\n'
+        '        qmodem_lockcell_boot_hook_sync "$config_section" "$en_boot_hook" "$lockcell_boot_cmd"\n'
+        '    fi'
     )
-    assert hook_old in txt, f"lockcell_qualcomm boot hook line not found in {qsh}"
-    txt = txt.replace(hook_old, hook_new, 1)
+    lock_fn_new = (
+        'lockcell_qualcomm(){\n'
+        '    if [ -z "$pci" ] && [ -z "$arfcn" ]; then\n'
+        '        res1=$(cmd_qnwlock_unlock "$at_port" "common/5g")\n'
+        '        res2=$(cmd_qnwlock_unlock "$at_port" "common/4g")\n'
+        '        res=$res1,$res2\n'
+        '        qmodem_lockcell_boot_hook_clear "$config_section"\n'
+        '        sleep 1\n'
+        '        rb5=$(cmd_qnwlock_query "$at_port" "common/5g" | tr -d "\\r")\n'
+        '        if ! printf "%s\\n" "$rb5" | grep -qx "OK" || printf "%s\\n" "$rb5" | grep -q "+QNWLOCK: \\"common/5g\\","; then\n'
+        '            res="${res},READBACK_MISMATCH"\n'
+        '        fi\n'
+        '    else\n'
+        '        lock4g="AT+QNWLOCK=\\"common/4g\\",1,$arfcn,$pci"\n'
+        '        locknr="AT+QNWLOCK=\\"common/5g\\",$pci,$arfcn,$(get_scs $scs),$band"\n'
+        '        if [ "$rat" = "1" ]; then\n'
+        '            lockcell_boot_cmd="$locknr"\n'
+        '            res=$(cmd_qnwlock_set "$at_port" "common/5g" "$pci,$arfcn,$(get_scs $scs),$band")\n'
+        '        else\n'
+        '            lockcell_boot_cmd="$lock4g"\n'
+        '            res=$(cmd_qnwlock_set "$at_port" "common/4g" "1,$arfcn,$pci")\n'
+        '        fi\n'
+        '        res_clean=$(printf "%s" "$res" | tr -d "\\r")\n'
+        '        if printf "%s\\n" "$res_clean" | grep -qx "OK" && ! printf "%s\\n" "$res_clean" | grep -qiE "ERROR|\\+CME ERROR"; then\n'
+        '            sleep 1\n'
+        '            if [ "$rat" = "1" ]; then\n'
+        '                rb=$(cmd_qnwlock_query "$at_port" "common/5g" | tr -d "\\r")\n'
+        '                if printf "%s\\n" "$rb" | grep -qx "OK" && printf "%s\\n" "$rb" | grep -q "+QNWLOCK: \\"common/5g\\",$pci,$arfcn,"; then\n'
+        '                    qmodem_lockcell_boot_hook_sync "$config_section" "$en_boot_hook" "$lockcell_boot_cmd"\n'
+        '                else\n'
+        '                    res="${res},READBACK_MISMATCH"\n'
+        '                fi\n'
+        '            else\n'
+        '                rb=$(cmd_qnwlock_query "$at_port" "common/4g" | tr -d "\\r")\n'
+        '                if printf "%s\\n" "$rb" | grep -qx "OK" && printf "%s\\n" "$rb" | grep -q ",$arfcn,$pci"; then\n'
+        '                    qmodem_lockcell_boot_hook_sync "$config_section" "$en_boot_hook" "$lockcell_boot_cmd"\n'
+        '                else\n'
+        '                    res="${res},READBACK_MISMATCH"\n'
+        '                fi\n'
+        '            fi\n'
+        '        fi\n'
+        '    fi'
+    )
+    assert lock_fn_old in txt, f"lockcell_qualcomm block not found in {qsh}"
+    txt = txt.replace(lock_fn_old, lock_fn_new, 1)
     qsh.write_text(txt, encoding="utf-8")
-    print(f"Patched serving cell + 5G QSCAN + lock status + lockcell hook guard in {qsh}")
+    print(f"Patched serving cell + 5G QSCAN + lock status + lockcell readback guard in {qsh}")
 PY
 
 # 6. Patch luci-app-qmodem-next config_advanced.js:
@@ -281,15 +338,15 @@ for js in root.rglob("config_advanced.js"):
         "\t\t}",
         txt, count=1
     )
-    # 6. Check actual AT result in setNeighborCell (unlock & apply) so ERROR does not show fake success
+    # 6. Whitelist AT result in setNeighborCell (unlock & apply): require OK and reject ERROR/Failed/TIMEOUT/BUSY/READBACK_MISMATCH
     txt, n8 = re.subn(
         r"if\s*\(result\)\s*\{\s*ui\.addNotification\(null,\s*E\('p',\s*_\('Cell unlocked successfully'\)\),\s*'success'\);",
-        "var _uRaw = JSON.stringify(result || '');\n\t\t\t\t\tif (result && !/ERROR|Failed/i.test(_uRaw)) {\n\t\t\t\t\t\tui.addNotification(null, E('p', _('Cell unlocked successfully')), 'success');",
+        "var _uRaw = JSON.stringify(result || '');\n\t\t\t\t\tif (result && /\\bOK\\b/.test(_uRaw) && !/ERROR|Failed|TIMEOUT|BUSY|READBACK_MISMATCH/i.test(_uRaw)) {\n\t\t\t\t\t\tui.addNotification(null, E('p', _('Cell unlocked successfully')), 'success');",
         txt, count=1
     )
     txt, n9 = re.subn(
         r"if\s*\(result\)\s*\{\s*ui\.addNotification\(null,\s*E\('p',\s*_\('Lock cell configuration applied successfully'\)\),\s*'success'\);",
-        "var _lRaw = JSON.stringify(result || '');\n\t\t\t\t\tif (result && !/ERROR|Failed/i.test(_lRaw)) {\n\t\t\t\t\t\tui.addNotification(null, E('p', _('Lock cell configuration applied successfully')), 'success');",
+        "var _lRaw = JSON.stringify(result || '');\n\t\t\t\t\tif (result && /\\bOK\\b/.test(_lRaw) && !/ERROR|Failed|TIMEOUT|BUSY|READBACK_MISMATCH/i.test(_lRaw)) {\n\t\t\t\t\t\tui.addNotification(null, E('p', _('Lock cell configuration applied successfully')), 'success');",
         txt, count=1
     )
     assert all(n == 1 for n in (n1, n2, n3, n4, n5, n6, n7, n8, n9)), f"JS patch count mismatch in {js}: {(n1, n2, n3, n4, n5, n6, n7, n8, n9)}"
@@ -339,32 +396,118 @@ for f in root.rglob("udhcpc.c"):
     print(f"Patched N1 (IPv6 noprefixroute) in {f}")
 assert cm_hits > 0, "quectel_CM_5G_M/src/udhcpc.c not found"
 
-# N2: quectel_QMI_WWAN qmi_wwan_q.c
+# N2: quectel_QMI_WWAN qmi_wwan_q.c (non-NSS only; verify subpacket length BEFORE rx_mtu_limit skip_pkt)
 qmi_hits = 0
 for f in root.rglob("qmi_wwan_q.c"):
-    if "quectel_QMI_WWAN" not in str(f):
+    if "quectel_QMI_WWAN" not in str(f) or "/nss/" in str(f):
         continue
     txt = f.read_text(encoding="utf-8", errors="ignore")
     new_txt, n = re.subn(
         r'if\s*\(skb_len\s*>\s*qmap_net->mtu\)\s*\{\s*'
         r'dev_info\(dev,\s*"drop skb_len=%x larger than mtu=%d\\n",\s*skb_len,\s*qmap_net->mtu\);\s*'
+        r'goto error_pkt;\s*\}\s*'
+        r'if\s*\(skb_in->len\s*<\s*\(pkt_len\s*\+\s*hdr_size\)\)\s*\{\s*'
+        r'dev_info\(dev,\s*"drop qmap unknow pkt, len=%d, pkt_len=%d\\n",\s*skb_in->len,\s*pkt_len\);\s*'
         r'goto error_pkt;\s*\}',
         lambda _m: (
-            '{\n'
+            'if (skb_in->len < (pkt_len + hdr_size)) {\n'
+            '\t\t\tdev_info(dev, "drop qmap unknow pkt, len=%d, pkt_len=%d\\n", skb_in->len, pkt_len);\n'
+            '\t\t\tgoto error_pkt;\n'
+            '\t\t}\n\n'
+            '\t\t{\n'
             '\t\t\tunsigned int rx_mtu_limit = qmap_net->mtu < 1500 ? 1500 : qmap_net->mtu;\n'
             '\t\t\tif (skb_len > rx_mtu_limit) {\n'
-            '\t\t\t\tdev_info(dev, "drop skb_len=%u larger than rx_limit=%u (mtu=%d)\\n", skb_len, rx_mtu_limit, qmap_net->mtu);\n'
+            '\t\t\t\tdev_info_ratelimited(dev, "drop skb_len=%u larger than rx_limit=%u (mtu=%d)\\n", skb_len, rx_mtu_limit, qmap_net->mtu);\n'
             '\t\t\t\tgoto skip_pkt;\n'
             '\t\t\t}\n'
             '\t\t}'
         ),
         txt
     )
-    assert n >= 1, f"N2 qmap_net->mtu check not found in {f}"
+    assert n == 1, f"N2 qmap_net->mtu + skb_in->len sequence not found uniquely in {f} (n={n})"
     f.write_text(new_txt, encoding="utf-8")
     qmi_hits += 1
-    print(f"Patched N2 (QMAP RX ceiling >= 1500 + skip_pkt, {n} site(s)) in {f}")
-assert qmi_hits > 0, "quectel_QMI_WWAN/src/qmi_wwan_q.c not found"
+    print(f"Patched N2 (boundary-first check + QMAP RX ceiling >= 1500 + skip_pkt) in {f}")
+assert qmi_hits == 1, f"Expected 1 non-NSS qmi_wwan_q.c, got {qmi_hits}"
+
+# B (P0 v1.0.6): qmodem-settings apply_one boot residual 5G lock auto-clear
+qs_hits = 0
+for f in root.rglob("qmodem-settings"):
+    if "/usr/sbin/" not in str(f):
+        continue
+    txt = f.read_text(encoding="utf-8", errors="ignore")
+    old_qs = (
+        '\tcase "$status" in\n'
+        '\t\t1|on|true|yes|enabled)\n'
+        '\t\t\tconfig_get delay "$section" lockcell_boot_hook_delay 15\n'
+        '\t\t\tcase "$delay" in \'\'|*[!0-9]*) delay=15;; esac\n'
+        '\t\t\t[ "$delay" -eq 0 ] || sleep "$delay"\n'
+        '\t\t\trenew_lease || degraded=lease_renew_failed\n'
+        '\t\t\tconfig_list_foreach "$section" lockcell_boot_hook_at_cmds apply_command\n'
+        '\t\t\t;;\n'
+        '\tesac'
+    )
+    new_qs = (
+        '\tcase "$status" in\n'
+        '\t\t1|on|true|yes|enabled)\n'
+        '\t\t\tconfig_get delay "$section" lockcell_boot_hook_delay 15\n'
+        '\t\t\tcase "$delay" in \'\'|*[!0-9]*) delay=15;; esac\n'
+        '\t\t\t[ "$delay" -eq 0 ] || sleep "$delay"\n'
+        '\t\t\trenew_lease || degraded=lease_renew_failed\n'
+        '\t\t\t[ "$degraded" = lease_renew_failed ] || config_list_foreach "$section" lockcell_boot_hook_at_cmds apply_command\n'
+        '\t\t\t;;\n'
+        '\t\t*)\n'
+        '\t\t\t# M01K21 v1.0.6: auto-clear residual 5G cell lock once per USB enumeration\n'
+        '\t\t\t# Configurable switch: uci set qmodem.main.m01k21_auto_clear_5g_lock=0 to disable\n'
+        '\t\t\t_m_en="$(uci -q get qmodem.main.m01k21_auto_clear_5g_lock)"\n'
+        '\t\t\t[ -n "$_m_en" ] || _m_en="1"\n'
+        '\t\t\t_m_custom="$(uci -q get "qmodem.$section.post_init_at_cmds" 2>/dev/null) $(uci -q get "qmodem.$section.pre_dial_at_cmds" 2>/dev/null)"\n'
+        '\t\t\tif [ "$_m_en" = "1" ] && ! printf \'%s\' "$_m_custom" | grep -qi "QNWLOCK"; then\n'
+        '\t\t\t\t_m_path="$(uci -q get "qmodem.$section.path" 2>/dev/null)"\n'
+        '\t\t\t\t_m_path="${_m_path%/}"\n'
+        '\t\t\t\t_m_devnum="$(cat "${_m_path}/devnum" 2>/dev/null)"\n'
+        '\t\t\t\tif [ -n "$_m_path" ] && [ -n "$_m_devnum" ]; then\n'
+        '\t\t\t\t\t_m_sig="${_m_path}:${_m_devnum}"\n'
+        '\t\t\t\t\t_m_st="/var/run/qmodem/m01k21_5g_clear_${section}.state"\n'
+        '\t\t\t\t\t_m_tr="/var/run/qmodem/m01k21_5g_clear_${section}.tries"\n'
+        '\t\t\t\t\tif [ "$(cat "$_m_st" 2>/dev/null)" != "$_m_sig" ]; then\n'
+        '\t\t\t\t\t\t_m_prev="$(cat "$_m_tr" 2>/dev/null)"\n'
+        '\t\t\t\t\t\t_m_cnt=0\n'
+        '\t\t\t\t\t\tcase "$_m_prev" in "${_m_sig}:"*) _m_cnt="${_m_prev##*:}" ;; esac\n'
+        '\t\t\t\t\t\tif [ "$_m_cnt" -lt 2 ]; then\n'
+        '\t\t\t\t\t\t\t_m_cnt=$((_m_cnt + 1))\n'
+        '\t\t\t\t\t\t\tprintf \'%s:%s\\n\' "$_m_sig" "$_m_cnt" > "$_m_tr"\n'
+        '\t\t\t\t\t\t\t_m_q="$(send_at \'AT+QNWLOCK="common/5g"\')" || _m_q=""\n'
+        '\t\t\t\t\t\t\t_m_r="$(printf \'%s\' "$_m_q" | jsonfilter -e \'@.response\' 2>/dev/null | tr -d \'\\r\')"\n'
+        '\t\t\t\t\t\t\tif printf \'%s\\n\' "$_m_r" | grep -qx "OK" && ! printf \'%s\\n\' "$_m_r" | grep -q \'+QNWLOCK: "common/5g",\'; then\n'
+        '\t\t\t\t\t\t\t\tprintf \'%s\\n\' "$_m_sig" > "$_m_st"\n'
+        '\t\t\t\t\t\t\telif printf \'%s\\n\' "$_m_r" | grep -q \'+QNWLOCK: "common/5g",\'; then\n'
+        '\t\t\t\t\t\t\t\tlogger -t m01k21-lock "Detected residual 5G lock on ${_m_sig}, clearing (attempt ${_m_cnt}/2)"\n'
+        '\t\t\t\t\t\t\t\tsend_at \'AT+QNWLOCK="common/5g",0\' >/dev/null 2>&1\n'
+        '\t\t\t\t\t\t\t\tsleep 3\n'
+        '\t\t\t\t\t\t\t\t_m_q2="$(send_at \'AT+QNWLOCK="common/5g"\')" || _m_q2=""\n'
+        '\t\t\t\t\t\t\t\t_m_r2="$(printf \'%s\' "$_m_q2" | jsonfilter -e \'@.response\' 2>/dev/null | tr -d \'\\r\')"\n'
+        '\t\t\t\t\t\t\t\tif printf \'%s\\n\' "$_m_r2" | grep -qx "OK" && ! printf \'%s\\n\' "$_m_r2" | grep -q \'+QNWLOCK: "common/5g",\'; then\n'
+        '\t\t\t\t\t\t\t\t\tprintf \'%s\\n\' "$_m_sig" > "$_m_st"\n'
+        '\t\t\t\t\t\t\t\t\tlogger -t m01k21-lock "Residual 5G lock cleared and verified on ${_m_sig}"\n'
+        '\t\t\t\t\t\t\t\telse\n'
+        '\t\t\t\t\t\t\t\t\tlogger -t m01k21-lock "Residual 5G lock still present after attempt ${_m_cnt}/2 on ${_m_sig}"\n'
+        '\t\t\t\t\t\t\t\tfi\n'
+        '\t\t\t\t\t\t\telse\n'
+        '\t\t\t\t\t\t\t\tlogger -t m01k21-lock "5G lock query inconclusive on ${_m_sig}, not assuming clear"\n'
+        '\t\t\t\t\t\t\tfi\n'
+        '\t\t\t\t\t\tfi\n'
+        '\t\t\t\t\tfi\n'
+        '\t\t\t\tfi\n'
+        '\t\t\tfi\n'
+        '\t\t\t;;\n'
+        '\tesac'
+    )
+    assert old_qs in txt, f"qmodem-settings lockcell_boot_hook_enabled case not found in {f}"
+    f.write_text(txt.replace(old_qs, new_qs, 1), encoding="utf-8")
+    qs_hits += 1
+    print(f"Patched B (boot residual 5G lock auto-clear + lease renew guard) in {f}")
+assert qs_hits == 1, f"Expected 1 qmodem-settings, got {qs_hits}"
 
 # R2: modem_dial.sh QMI bounded backoff + dial_log 256 KiB cap
 dial_hits = 0
