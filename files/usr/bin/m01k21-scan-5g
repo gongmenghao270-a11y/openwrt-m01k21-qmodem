@@ -1,16 +1,76 @@
 #!/bin/sh
 # Safe AT+QSCAN=2,1 5G NR neighbor cell scanner for Quectel RM500Q-GL
-# Dynamically picks the secondary AT port opposite qmodem's main at_port to reduce contention
+# Dynamically selects a free secondary AT port from valid_at_ports (supports ttyUSB2/3/4 etc.)
+# Never falls back to the main at_port or any port currently held open by ubus-at-daemon
 
-MAIN_PORT="$(uci -q get qmodem.2_1.at_port)"
-if [ "$MAIN_PORT" = "/dev/ttyUSB3" ] && [ -c /dev/ttyUSB2 ]; then
-    DEFAULT_PORT="/dev/ttyUSB2"
-elif [ -c /dev/ttyUSB3 ]; then
-    DEFAULT_PORT="/dev/ttyUSB3"
+SEC="$(uci show qmodem 2>/dev/null | sed -n 's/^qmodem\.\([^.=]*\)=modem-device$/\1/p' | head -n 1)"
+[ -n "$SEC" ] || SEC="2_1"
+
+MODEM_PATH="$(uci -q get "qmodem.${SEC}.path")"
+MODEM_PATH="${MODEM_PATH%/}"
+MODEM_REAL="$(readlink -f "$MODEM_PATH" 2>/dev/null)"
+MAIN_PORT="$(uci -q get "qmodem.${SEC}.at_port")"
+OVERRIDE_PORT="$(uci -q get "qmodem.${SEC}.override_at_port")"
+SMS_PORT="$(uci -q get "qmodem.${SEC}.sms_at_port")"
+VALID_PORTS="$(uci -q get "qmodem.${SEC}.valid_at_ports")"
+
+is_held_by_daemon() {
+    local cand="$1" pids p fd target
+    pids="$(pidof ubus-at-daemon 2>/dev/null)"
+    for p in $pids; do
+        for fd in /proc/"$p"/fd/*; do
+            [ -L "$fd" ] || continue
+            target="$(readlink "$fd" 2>/dev/null)"
+            [ "$target" = "$cand" ] && return 0
+        done
+    done
+    return 1
+}
+
+belongs_to_modem() {
+    local cand="$1" base dev_real
+    [ -c "$cand" ] || return 1
+    [ -n "$MODEM_REAL" ] || return 0
+    base="$(basename "$cand")"
+    dev_real="$(readlink -f "/sys/class/tty/${base}/device" 2>/dev/null)"
+    case "$dev_real" in
+        "${MODEM_REAL}"/*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+is_safe_secondary_port() {
+    local cand="$1"
+    [ -n "$cand" ] || return 1
+    [ "$cand" != "$MAIN_PORT" ] || return 1
+    [ "$cand" != "$OVERRIDE_PORT" ] || return 1
+    [ "$cand" != "$SMS_PORT" ] || return 1
+    belongs_to_modem "$cand" || return 1
+    is_held_by_daemon "$cand" && return 1
+    return 0
+}
+
+PORT=""
+if [ -n "$1" ]; then
+    if is_safe_secondary_port "$1"; then
+        PORT="$1"
+    else
+        echo "Busy: requested port $1 is main/held/invalid for this modem" >&2
+        exit 2
+    fi
 else
-    DEFAULT_PORT="/dev/ttyUSB2"
+    for cand in $VALID_PORTS; do
+        if is_safe_secondary_port "$cand"; then
+            PORT="$cand"
+            break
+        fi
+    done
 fi
-PORT="${1:-$DEFAULT_PORT}"
+
+if [ -z "$PORT" ]; then
+    echo "Busy: no free secondary AT port available (main=$MAIN_PORT, valid=$VALID_PORTS)" >&2
+    exit 2
+fi
 
 LOCK_DIR="/tmp/qscan.lock.d"
 LOCK_PID="$LOCK_DIR/pid"
