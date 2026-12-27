@@ -4,7 +4,7 @@
 
 专为 **MESH+ M01K21（Alwaylink MK01K21 / 鸿启富方案 MT7621 版）5G CPE** 打造的 **ImmortalWrt 24.10（Linux 6.6）+ 全中文 QModem** 完整适配补丁与 GitHub Actions 云编译仓库。
 
-> **v1.0.7 RC1 候选版** 见 [修复与验收方案](docs/v1.0.7.md)。基于 Run #14。锁定、PIN、网络切换等改动须重新实机验收。旧开机锁需按当前 SIM 重新确认，自动 PIN 需配置匹配的 ICCID。
+> **v1.0.7 RC2 候选版** 见 [修复与验收方案](docs/v1.0.7.md)。在 Run #15 的基础上加强异常回包、开机锁取消、网络提交与日志保护。锁定、PIN、网络切换等改动须重新实机验收。旧开机锁需按当前 SIM 重新确认，自动 PIN 需配置匹配的 ICCID。
 
 > **重要硬件核对提醒**：市面上同模具 5G CPE 存在 MediaTek（MT7621）与 Qualcomm（IPQ）等不同硬件方案。**本仓库仅适用于下方实测规格的 MT7621 + 16MB SPI NOR 机型，切勿盲刷其他硬件方案！**
 

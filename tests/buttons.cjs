@@ -14,3 +14,13 @@ for (const action of ['lock','unlock']) {
     }
 }
 console.log("LuCI: strict action/readback/save tests passed");
+
+const notices = [];
+context.E = (tag, message) => message;
+context.ui = {addNotification: (_, message, kind) => notices.push({message, kind})};
+page.showCellResult({result:{lock_status:'lte_unverified',nr_free:true,boot_hook_saved:true}},'unlock');
+page.showCellResult({result:{lock_status:'cancel_failed'}},'unlock');
+assert(notices.every(n => n.kind === 'error'));
+assert(notices[0].message.includes('5G 已解锁') && notices[0].message.includes('4G 未确认'));
+assert(notices[1].message.includes('未下发解锁'));
+console.log('LuCI: partial unlock and cancelled operation distinguished');

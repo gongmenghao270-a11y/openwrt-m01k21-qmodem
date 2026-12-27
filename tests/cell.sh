@@ -56,7 +56,13 @@ pci='' arfcn=''
 manual invalid
 action=unlock nr=free
 manual lte_unverified
-check test ! -e saved_cmds
+check test "$saved:$ok5:$ok4" = 1:1:0
+check test -z "$(cat saved_cmds)"
+no_save=1
+: > writes
+manual cancel_failed
+check test ! -s writes
+no_save=0
 lte=0
 manual ok
 check test "$saved" = 1
@@ -99,3 +105,20 @@ boot
 check test "$(cat ./m01-sim.ok)" = slot:9
 check test "$(cat writes)" = "$target"
 echo "cell: parse, manual, readback, SIM binding, no replay, residual recovery passed"
+
+# A temporary precondition can be retried, a written attempt cannot.
+mode=0 epoch=10 nr=free
+waits=0
+delayed(){ waits=$((waits+1)); exec 4>&-; }
+exec 4>./m01-cell.lock
+flock -n 4
+m01_boot sim delayed
+check test "$waits" = 1
+check test "$(cat ./m01-sim.ok)" = slot:10
+epoch=11
+swapped(){ epoch=12; exec 4>&-; }
+exec 4>./m01-cell.lock
+flock -n 4
+if m01_boot sim swapped; then exit 1; fi
+check test "$(cat ./m01-sim.attempt)" = slot:10
+echo 'cell: bounded boot retry and changed enumeration passed'

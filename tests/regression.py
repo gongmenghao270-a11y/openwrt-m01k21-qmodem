@@ -46,25 +46,79 @@ state='SIM PIN'
 for n in 1 2 3; do unlock_sim 1111 || :; done
 [ "$(cat tries)" = attempt ] || exit 1
 echo 'PIN: wrong SIM and PIN2 skipped, repeated failure guarded'
+# Exercise the postcondition independently of transport failure.
+for bad in 'SIM PIN\n+CPIN: READY' 'READY\n+CPIN: SIM PIN' 'READY\n+CPIN: READY' 'READY\nOK'; do
+    if m01_cpin_is "$(printf '+CPIN: %b\nOK\n' "$bad")" READY; then exit 1; fi
+done
+cmd_dial_cpin_unlock(){ echo attempt >> tries; touch submitted; echo OK; }
+cmd_dial_cpin_query(){
+    if [ -f submitted ]; then printf '+CPIN: SIM PIN\n+CPIN: READY\nOK\n'
+    else printf '+CPIN: SIM PIN\nOK\n'; fi
+}
+# Separate simulated card and matching binding.
+card=12345678901234567891
+cmd_dial_command(){ printf '+QCCID: %s\nOK\n' "$card"; }
+for n in 1 2 3; do unlock_sim 1111 || :; done
+[ "$(wc -l < tries)" = 2 ] || exit 1
+m01_cpin_is "$(printf '+CPIN: READY\r\nOK\r\n')" READY || exit 1
+echo 'PIN: conflicting replies never clear a pending attempt'
+''')
+    exercise(slice_code('m01_prepare_log()', 'check_dial_prepare()') + r'''
+m_debug(){ echo "$1" >> simlog; }
+i=0
+while [ "$i" -lt 17280 ]; do m01_prepare_log missing; i=$((i + 1)); done
+[ "$(wc -l < simlog)" = 144 ] || exit 1
+m01_prepare_log ready
+[ "$(tail -1 simlog)" = ready ] || exit 1
+echo 'dial: 17280 identical SIM polls reduced to 144 log entries'
+''')
+    wait_loop = slice_code('    local prepare_last=', '    set_if || return 1')
+    exercise(r'''
+log_file=./wait.log
+dd if=/dev/zero of="$log_file" bs=1024 count=256 2>/dev/null || exit 1
+sleep(){ :; }; update_config(){ enable_dial=1; global_dial=1; }
+check_dial_prepare(){ return 1; }
+simulate(){
+''' + wait_loop + r'''
+}
+simulate
+[ ! -s "$log_file" ] || exit 1
+echo 'dial: full log truncated before CM start'
 ''')
     network = slice_code('m01_relay_owned()', 'flush_if()').replace('/etc/init.d/','mock_')
+    # Isolate network writes in the test scratch directory.
+    network = network.replace('/tmp/m01-net', './m01-net')
     exercise(network+r'''
 qmodem_config_lock(){ :; }; qmodem_config_unlock(){ :; }; qmodem_interface_owned(){ :; }
 qmodem_wan_zone(){ echo wan; }; m_debug(){ :; }; set_led(){ :; }
-cleanup_bridge_passthrough(){ :; }; append_to_fw_zone(){ :; }; ifup(){ echo "ifup $1" >> ops; }
-remove_from_fw_zone(){ echo "remove $2" >>ops; }; ubus(){ echo "$*" >>ops; }
+cleanup_bridge_passthrough(){ :; }; append_to_fw_zone(){ :; }
+remove_from_fw_zone(){ echo "remove $2" >>ops; }; ubus(){
+    echo "$*" >>ops
+    if [ "$2" = network.interface ] && [ "$3" = up ]; then
+        echo "ifup $(echo "$4" | jq -r .interface)" >>ops
+    fi
+}
 mock_firewall(){ :; }; mock_odhcpd(){ :; }; mock_network(){ :; }
 uci(){
     [ "$1" != -q ] || shift
+    [ "$1" != -t ] || shift 2
     case "$1" in
+        commit) echo "commit $2" >>ops; [ "$2" != "$fail_commit" ];;
+        changes) [ "$fake_pending" != "$2" ] || echo uncommitted; return 0;;
         get) case "$2" in
+             network.sim.dns) echo "$existing_dns";;
+             network.sim.m01_dns) echo "$owned_dns";;
+             network.sim.peerdns) echo "$fake_peer";;
              network.sim|network.simv6) [ "$old" = dual ] && echo interface;;
              network.sim.modem_config) echo sim;; network.sim.proto) echo dhcp;; network.sim.metric) echo 10;;
              network.sim.ifname|network.sim.device) echo wwan0_1;;
+             *) return 1;;
              esac;;
-        set|delete|del) echo "$*" >> ops;;
+        set|delete|del|add_list) echo "$*" >> ops; [ "$2" != "$fail_write" ];;
     esac
 }
+MODEM_RUNDIR=.
+mkdir sim_dir
 modem_netcard=wwan0_1 manufacturer=quectel platform=qualcomm driver=qmi
 interface_name=sim interface6_name=simv6 modem_config=sim metric=10 ra_master=0 extend_prefix=1
 pdp_type=ipv6
@@ -87,6 +141,38 @@ grep -qx 'call network reload' ops || exit 1
 pdp_type=invalid
 if set_if || [ -s ops ]; then exit 1; fi
 echo 'PDP: v6, dual, v4 removal, invalid type passed'
+old= pdp_type=ipv4v6 ra_master=1
+for fail_commit in network firewall dhcp; do
+    : >ops
+    if set_if || grep -q '^ifup ' ops; then exit 1; fi
+done
+fail_commit=
+fake_pending=network
+: >ops
+if set_if || grep -q '^commit ' ops; then exit 1; fi
+fake_pending= fail_write=network.sim=interface
+if set_if; then exit 1; fi
+fail_write=
+ubus(){ return 1; }
+if set_if; then exit 1; fi
+ubus(){ [ "$3" != up ]; }
+if set_if; then exit 1; fi
+ubus(){ :; }
+set_if || exit 1
+[ ! -e sim_dir/network.pending ] || exit 1
+echo 'network: staging, pending edits, commit, reload, ifup and recovery passed'
+old=dual pdp_type=ip ra_master=0
+existing_dns=192.0.2.1 owned_dns=192.0.2.1 fake_peer=0 dns_list=192.0.2.2
+: >ops
+set_if && grep -qx 'add_list network.sim.dns=192.0.2.2' ops || exit 1
+dns_list=
+: >ops
+set_if && grep -qx 'delete network.sim.peerdns' ops || exit 1
+existing_dns=192.0.2.77
+: >ops
+set_if || exit 1
+if grep -q 'network.sim.*dns' ops; then exit 1; fi
+echo 'DNS: update, clear and manual override passed'
 ''')
     scan = (overlay/'usr/bin/m01k21-scan-5g').read_text()
     select = scan[scan.index('is_safe_secondary_port()'):scan.index('at_port="$MAIN_PORT"')]

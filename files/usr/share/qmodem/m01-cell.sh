@@ -88,8 +88,12 @@ m01_custom() {
 }
 m01_boot_locked() {
     local section="$1" token stamp policy cmd domain value bound sim delay current
-    flock -n 5 || return 1
-    token=$(m01_token "$section") || return 1
+    # 75 is reserved for preconditions, before any decision or AT write.
+    token=$(m01_token "$section") || return 75
+    [ -z "$first_token" ] || [ "$first_token" = "$token" ] || return 1
+    first_token="$token"
+    flock -n 5 || return 75
+    [ "$(m01_token "$section")" = "$token" ] || return 1
     stamp="/var/run/qmodem/m01-$section"
     if [ "$(cat "$stamp.attempt" 2>/dev/null)" = "$token" ]; then
         [ "$(cat "$stamp.ok" 2>/dev/null)" = "$token" ]
@@ -136,15 +140,23 @@ m01_boot_locked() {
     printf '%s\n' "$token" > "$stamp.ok"
 }
 m01_boot() {
+    local first_token="" wait rc
     mkdir -p /var/lock /var/run/qmodem || return 1
-    m01_boot_locked "$1" 5>/var/lock/m01-cell.lock || {
-        logger -t m01-cell "Boot policy not verified for $1; check SIM, port and readback"
-        return 1
-    }
+    for wait in 0 2 5; do
+        if [ "$wait" != 0 ]; then
+            if [ -n "$2" ]; then "$2" "$wait" || break
+            else sleep "$wait"; fi
+        fi
+        m01_boot_locked "$1" 5>/var/lock/m01-cell.lock && return 0
+        rc=$?
+        [ "$rc" = 75 ] || break
+    done
+    logger -t m01-cell "Boot policy not verified for $1; check SIM, port and readback"
+    return 1
 }
 
 m01_cell_config() (
-    local section="$1" cmd="$2" sim="$3" key tmp
+    local section="$1" cmd="$2" sim="$3" key tmp bound dirty=0
     [ -n "$section" ] || exit 1
     umask 077
     exec 8>/var/lock/qmodem-config.lock
@@ -156,9 +168,17 @@ m01_cell_config() (
     trap 'rm -f "$tmp/qmodem"; rmdir "$tmp" 2>/dev/null || :' EXIT
     cell_uci(){ uci -q -t "$tmp" "$@"; }
     [ "$(cell_uci get "qmodem.$section")" = modem-device ] || exit 1
+    if [ "$4" = cancel ]; then
+        bound=$(cell_uci get "qmodem.$section.lockcell_boot_hook_sim_id")
+        # Never cancel a different card's saved policy.
+        [ -z "$bound" ] || [ "$sim" = "$bound" ] || exit 3
+    fi
     for key in enabled delay at_cmds sim_id; do
         key="qmodem.$section.lockcell_boot_hook_$key"
-        if cell_uci get "$key" >/dev/null; then cell_uci delete "$key" || exit 1; fi
+        if cell_uci get "$key" >/dev/null; then
+            cell_uci delete "$key" || exit 1
+            dirty=1
+        fi
     done
     if [ -n "$cmd" ]; then
         [ -n "$sim" ] || exit 1
@@ -167,6 +187,7 @@ m01_cell_config() (
         cell_uci add_list "qmodem.$section.lockcell_boot_hook_at_cmds=$cmd" &&
         cell_uci set "qmodem.$section.lockcell_boot_hook_enabled=1" || exit 1
     fi
+    [ "$dirty" = 1 ] || [ -n "$cmd" ] || exit 0
     cell_uci commit qmodem || exit 1
     if [ -n "$cmd" ]; then
         [ "$(uci -q get "qmodem.$section.lockcell_boot_hook_enabled")" = 1 ] &&
@@ -183,7 +204,8 @@ m01_cell_config() (
 # request action and fields are decoded by set_neighborcell. Guard FD 5 is shared
 # with startup so an outstanding boot action cannot supersede a manual operation.
 m01_manual() {
-    local section="$config_section" domain value cmd="" sim="" token stamp ok4=0 ok5=0
+    local section="$config_section" domain value cmd="" sim="" token stamp rc=0
+    ok4=0 ok5=0
     lock_status=busy
     flock -n 5 || return 1
     lock_status=identity_unknown
@@ -216,21 +238,32 @@ m01_manual() {
     lock_status=state_failed
     rm -f "$stamp.ok" || return 1
     printf '%s\n' "$token" > "$stamp.attempt" || return 1
-    lock_status=unverified
     if [ "$action" = unlock ]; then
+        # Cancel the saved replay first. A later radio timeout must not re-arm it.
+        lock_status=cancel_failed
+        if uci -q get "qmodem.$section.lockcell_boot_hook_sim_id" >/dev/null; then
+            sim=$(m01_sim) || sim=""
+        fi
+        m01_current || return 1
+        m01_cell_config "$section" "" "$sim" cancel || rc=$?
+        case "$rc" in 0) saved=1;; 3) saved=0;; *) return 1;; esac
         m01_set_verify common/5g 0 && ok5=1
         m01_set_verify common/4g 0 && ok4=1
         [ "$ok5" = 1 ] || { lock_status=nr_unverified; return 1; }
         [ "$ok4" = 1 ] || { lock_status=lte_unverified; return 1; }
+        verified=1
+        [ "$saved" = 1 ] || { lock_status=policy_preserved; return 1; }
     else
+        lock_status=unverified
         m01_set_verify "$domain" "$value" || return 1
+        verified=1
+        lock_status=save_failed
+        m01_current || return 1
+        [ -z "$cmd" ] || [ "$(m01_sim)" = "$sim" ] || return 1
+        m01_cell_config "$section" "$cmd" "$sim" || return 1
+        saved=1
     fi
-    verified=1
-    lock_status=save_failed
-    m01_current || return 1
-    [ -z "$cmd" ] || [ "$(m01_sim)" = "$sim" ] || return 1
-    m01_cell_config "$section" "$cmd" "$sim" || return 1
-    saved=1
+    m01_current || { lock_status=state_failed; return 1; }
     printf '%s\n' "$token" > "$stamp.ok" || { lock_status=state_failed; return 1; }
     lock_status=ok
 }

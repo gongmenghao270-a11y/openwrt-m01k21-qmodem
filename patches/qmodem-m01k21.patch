@@ -104,10 +104,161 @@ index eb9d532..ff09cdc 100755
              sim_status="MT is waiting network personalization password to be given" 
              sim_state_code=9
 diff --git a/application/qmodem/files/usr/share/qmodem/modem_dial.sh b/application/qmodem/files/usr/share/qmodem/modem_dial.sh
-index 307b6ca..193eebf 100755
+index 307b6ca..723d754 100755
 --- a/application/qmodem/files/usr/share/qmodem/modem_dial.sh
 +++ b/application/qmodem/files/usr/share/qmodem/modem_dial.sh
-@@ -427,30 +427,64 @@ EOF
+@@ -128,7 +128,7 @@ bridge_name_in_use()
+     bridge_name_conflict=0
+     config_load network
+     config_foreach bridge_name_conflict_cb device
+-    current_name=$(uci -q get network.${allow_section}.name)
++    current_name=$(m01_net_uci -q get network.${allow_section}.name)
+     if [ -d "/sys/class/net/$candidate" ] && [ "$current_name" != "$candidate" ]; then
+         bridge_name_conflict=1
+     fi
+@@ -145,7 +145,7 @@ resolve_bridge_device_name()
+     local suffix
+ 
+     bridge_section=$(get_bridge_device_section)
+-    current_name=$(uci -q get network.${bridge_section}.name)
++    current_name=$(m01_net_uci -q get network.${bridge_section}.name)
+     preferred_name=$(make_bridge_device_name "$alias")
+     fallback_name=$(make_bridge_device_name "$modem_config")
+ 
+@@ -185,15 +185,15 @@ save_bridge_port_backup()
+     local backup_section
+ 
+     backup_section=$(get_bridge_backup_section "$source_section")
+-    [ -n "$(uci -q get qmodem.${backup_section})" ] && return
++    [ -n "$(m01_net_uci -q get qmodem.${backup_section})" ] && return
+ 
+-    uci -q set qmodem.${backup_section}=bridge-port-backup
+-    uci -q set qmodem.${backup_section}.modem_config="${modem_config}"
+-    uci -q set qmodem.${backup_section}.device_section="${source_section}"
+-    uci -q set qmodem.${backup_section}.bridge_port="${bridge_scan_target_port}"
+-    uci -q delete qmodem.${backup_section}.ports
++    m01_net_uci -q set qmodem.${backup_section}=bridge-port-backup
++    m01_net_uci -q set qmodem.${backup_section}.modem_config="${modem_config}"
++    m01_net_uci -q set qmodem.${backup_section}.device_section="${source_section}"
++    m01_net_uci -q set qmodem.${backup_section}.bridge_port="${bridge_scan_target_port}"
++    m01_net_uci -q delete qmodem.${backup_section}.ports
+     for port in $source_ports; do
+-        uci -q add_list qmodem.${backup_section}.ports="${port}"
++        m01_net_uci -q add_list qmodem.${backup_section}.ports="${port}"
+     done
+     bridge_qmodem_dirty=1
+     m_debug "backup bridge device $source_section ports: $source_ports"
+@@ -214,10 +214,10 @@ remove_bridge_port_from_device()
+     [ "$bridge_port_found" = "1" ] || return
+ 
+     save_bridge_port_backup "$cfg" "$bridge_ports"
+-    uci -q delete network.${cfg}.ports
++    m01_net_uci -q delete network.${cfg}.ports
+     for port in $bridge_ports; do
+         [ "$port" = "$bridge_scan_target_port" ] && continue
+-        uci -q add_list network.${cfg}.ports="${port}"
++        m01_net_uci -q add_list network.${cfg}.ports="${port}"
+     done
+     bridge_network_dirty=1
+     m_debug "remove bridge port $bridge_scan_target_port from bridge device $cfg"
+@@ -246,9 +246,9 @@ ensure_bridge_device()
+     bridge_section=$(get_bridge_device_section)
+     bridge_device_section="$bridge_section"
+     bridge_device_name=$(resolve_bridge_device_name)
+-    current_type=$(uci -q get network.${bridge_section}.type)
+-    current_name=$(uci -q get network.${bridge_section}.name)
+-    current_ports=$(uci -q get network.${bridge_section}.ports)
++    current_type=$(m01_net_uci -q get network.${bridge_section}.type)
++    current_name=$(m01_net_uci -q get network.${bridge_section}.name)
++    current_ports=$(m01_net_uci -q get network.${bridge_section}.ports)
+ 
+     desired_ports="$bridge_ports_selected"
+     case " $desired_ports " in
+@@ -256,13 +256,13 @@ ensure_bridge_device()
+         *) [ -n "$wwan_port" ] && append desired_ports "$wwan_port" ;;
+     esac
+ 
+-    if [ "$(uci -q get network.${bridge_section})" != "device" ] || [ "$current_type" != "bridge" ] || [ "$current_name" != "$bridge_device_name" ] || [ "$current_ports" != "$desired_ports" ]; then
+-        uci -q set network.${bridge_section}=device
+-        uci -q set network.${bridge_section}.name="${bridge_device_name}"
+-        uci -q set network.${bridge_section}.type='bridge'
+-        uci -q delete network.${bridge_section}.ports
++    if [ "$(m01_net_uci -q get network.${bridge_section})" != "device" ] || [ "$current_type" != "bridge" ] || [ "$current_name" != "$bridge_device_name" ] || [ "$current_ports" != "$desired_ports" ]; then
++        m01_net_uci -q set network.${bridge_section}=device
++        m01_net_uci -q set network.${bridge_section}.name="${bridge_device_name}"
++        m01_net_uci -q set network.${bridge_section}.type='bridge'
++        m01_net_uci -q delete network.${bridge_section}.ports
+         for port in $desired_ports; do
+-            uci -q add_list network.${bridge_section}.ports="${port}"
++            m01_net_uci -q add_list network.${bridge_section}.ports="${port}"
+         done
+         bridge_network_dirty=1
+         m_debug "set dedicated bridge ${bridge_device_name} ports: ${desired_ports}"
+@@ -321,11 +321,11 @@ ensure_bridge_management_interface()
+         [ "$octet" -ge 0 ] && [ "$octet" -le 255 ] || return 1
+     done
+ 
+-    uci -q set network.${management_section}=interface
+-    uci -q set network.${management_section}.modem_config="${modem_config}"
+-    uci -q set network.${management_section}.proto='static'
+-    uci -q set network.${management_section}.device="${bridge_device_name}"
+-    uci -q set network.${management_section}.ipaddr="${management_address}/${management_prefix}"
++    m01_net_uci -q set network.${management_section}=interface
++    m01_net_uci -q set network.${management_section}.modem_config="${modem_config}"
++    m01_net_uci -q set network.${management_section}.proto='static'
++    m01_net_uci -q set network.${management_section}.device="${bridge_device_name}"
++    m01_net_uci -q set network.${management_section}.ipaddr="${management_address}/${management_prefix}"
+ 
+     lan_firewall_zone=""
+     config_load firewall
+@@ -342,7 +342,7 @@ restore_bridge_backup_ports()
+ {
+     local port="$1"
+ 
+-    [ -n "$port" ] && uci -q add_list network.${restore_bridge_section}.ports="${port}"
++    [ -n "$port" ] && m01_net_uci -q add_list network.${restore_bridge_section}.ports="${port}"
+ }
+ 
+ restore_bridge_port_backup()
+@@ -355,15 +355,15 @@ restore_bridge_port_backup()
+     [ "$bind_modem_config" = "$modem_config" ] || return
+ 
+     config_get source_section "$cfg" device_section
+-    if [ -n "$source_section" ] && [ -n "$(uci -q get network.${source_section})" ]; then
+-        uci -q delete network.${source_section}.ports
++    if [ -n "$source_section" ] && [ -n "$(m01_net_uci -q get network.${source_section})" ]; then
++        m01_net_uci -q delete network.${source_section}.ports
+         restore_bridge_section="$source_section"
+         config_list_foreach "$cfg" ports restore_bridge_backup_ports
+         bridge_network_dirty=1
+         m_debug "restore bridge device $source_section"
+     fi
+ 
+-    uci -q delete qmodem.${cfg}
++    m01_net_uci -q delete qmodem.${cfg}
+     bridge_qmodem_dirty=1
+ }
+ 
+@@ -379,14 +379,14 @@ cleanup_bridge_passthrough()
+     config_foreach restore_bridge_port_backup bridge-port-backup
+ 
+     bridge_section=$(get_bridge_device_section)
+-    if [ -n "$(uci -q get network.${bridge_section})" ]; then
+-        uci -q delete network.${bridge_section}
++    if [ -n "$(m01_net_uci -q get network.${bridge_section})" ]; then
++        m01_net_uci -q delete network.${bridge_section}
+         bridge_network_dirty=1
+         m_debug "delete dedicated bridge section $bridge_section"
+     fi
+     management_section=$(get_bridge_management_section)
+-    if [ -n "$(uci -q get network.${management_section})" ]; then
+-        uci -q delete network.${management_section}
++    if [ -n "$(m01_net_uci -q get network.${management_section})" ]; then
++        m01_net_uci -q delete network.${management_section}
+         bridge_network_dirty=1
+         m_debug "delete bridge management interface $management_section"
+     fi
+@@ -427,30 +427,79 @@ EOF
      esac
  }
  
@@ -133,7 +284,6 @@ index 307b6ca..193eebf 100755
 -        esac
 -    fi
 -    lock -u ${sim_lock_file}.lock
--
 +    local query raw id
 +    for query in AT+QCCID AT+ICCID; do
 +        raw=$(cmd_dial_command "$at_port" "$query" 2>/dev/null) || continue
@@ -144,6 +294,20 @@ index 307b6ca..193eebf 100755
 +        return 0
 +    done
 +    return 1
++}
+ 
++# Require one complete CPIN status, even when unsolicited lines share a reply.
++m01_cpin_is()
++{
++    m01_ok "$1" || return 1
++    printf '%s\n' "$1" | awk -v expect="$2" '
++        { sub(/\r$/, ""); sub(/^[ \t]+/, ""); sub(/[ \t]+$/, "") }
++        /^\+CPIN[ \t]*:/ {
++            n++
++            sub(/^\+CPIN:[ \t]*/, "")
++            if ($0 != expect) bad=1
++        }
++        END { exit (n != 1 || bad) }'
  }
  
 +unlock_sim()
@@ -172,16 +336,17 @@ index 307b6ca..193eebf 100755
 +    guard="/etc/qmodem/pin_fail_guard_$tag"
 +    [ ! -e "$guard" ] || return 1
 +    raw=$(cmd_dial_cpin_query "$at_port") || return 1
-+    [ "$(m01_response_status "$raw")" = ok ] &&
-+        printf '%s\n' "$raw" | tr -d '\r' | grep -Eq '^\+CPIN:[[:space:]]*SIM PIN[[:space:]]*$' || return 1
++    m01_cpin_is "$raw" "SIM PIN" || return 1
 +    # Mark a pending attempt before submitting; only a verified READY clears it.
 +    printf 'pending\n' > "$guard" || return 1
 +    sync "$guard" 2>/dev/null || sync || return 1
-+    cmd_dial_cpin_unlock "$at_port" "$pin" >/dev/null 2>&1
++    raw=$(cmd_dial_cpin_unlock "$at_port" "$pin" 2>/dev/null) && m01_ok "$raw" || {
++        m_debug "Automatic PIN submission not confirmed; manual check required"
++        return 1
++    }
 +    sleep 1
 +    raw=$(cmd_dial_cpin_query "$at_port") || return 1
-+    if [ "$(m01_response_status "$raw")" = ok ] &&
-+       printf '%s\n' "$raw" | tr -d '\r' | grep -Eq '^\+CPIN:[[:space:]]*READY[[:space:]]*$' &&
++    if m01_cpin_is "$raw" READY &&
 +       [ "$(m01_pin_iccid)" = "$sim_iccid" ]; then
 +        rm -f "$guard"
 +        return 0
@@ -193,7 +358,7 @@ index 307b6ca..193eebf 100755
  get_platform_suggest_pdp_index()
  {
      case $manufacturer in
-@@ -546,7 +580,6 @@ update_config()
+@@ -546,7 +595,6 @@ update_config()
          [ -z "$username" ] && config_get username $modem_config username
          [ -z "$password" ] && config_get password $modem_config password
          [ -z "$auth" ] && config_get auth $modem_config auth
@@ -201,16 +366,91 @@ index 307b6ca..193eebf 100755
          ;;
          *)
              config_get apn $modem_config apn
-@@ -594,7 +627,7 @@ check_dial_prepare()
+@@ -567,6 +615,18 @@ update_config()
+     fi
+ }
+ 
++# Before CM starts, log state changes and one heartbeat every 120 polls.
++m01_prepare_log()
++{
++    if [ "$1" = "$prepare_last" ]; then
++        prepare_skips=$((prepare_skips + 1))
++        [ "$prepare_skips" -ge 120 ] || return 0
++    fi
++    prepare_last="$1"
++    prepare_skips=0
++    m_debug "$1"
++}
++
+ check_dial_prepare()
+ {
+     sim_fullfill=0
+@@ -586,18 +646,18 @@ check_dial_prepare()
+     }
+     case $sim_state_code in
+         "0")
+-            m_debug "info sim card is miss"
++            m01_prepare_log "info sim card is miss"
+             ;;
+         "1")
+-            m_debug "info sim card is ready"
++            m01_prepare_log "info sim card is ready"
+             sim_fullfill=1
              ;;
          "2")
-             m_debug "pin code required"
+-            m_debug "pin code required"
 -            [ -n "$pincode" ] && unlock_sim $pincode
++            m01_prepare_log "pin code required"
 +            [ -n "$pincode" ] && unlock_sim "$pincode"
              ;;
          *)
-             m_debug "info sim card state is $sim_state_code"
-@@ -739,8 +772,80 @@ remove_from_fw_zone()
+-            m_debug "info sim card state is $sim_state_code"
++            m01_prepare_log "info sim card state is $sim_state_code"
+             ;;
+     esac
+     
+@@ -693,18 +753,18 @@ append_to_fw_zone()
+         ''|*[!0-9]*) fw_zone_path="firewall.${fw_zone}" ;;
+         *) fw_zone_path="firewall.@zone[${fw_zone}]" ;;
+     esac
+-    origin_line=$(uci -q get ${fw_zone_path}.network)
++    origin_line=$(m01_net_uci -q get ${fw_zone_path}.network)
+     for i in $origin_line; do
+         [ "$i" = "$if_name" ] && return
+     done
+     if [ "$os_version" -le 21 ];then
+         if [ -n "$origin_line" ];then
+-            uci set ${fw_zone_path}.network="${origin_line} ${if_name}"
++            m01_net_uci set ${fw_zone_path}.network="${origin_line} ${if_name}"
+         elif [ -z "$origin_line" ];then
+-            uci set ${fw_zone_path}.network="${if_name}"
++            m01_net_uci set ${fw_zone_path}.network="${if_name}"
+         fi
+     else
+-        uci add_list ${fw_zone_path}.network=${if_name}
++        m01_net_uci add_list ${fw_zone_path}.network=${if_name}
+     fi
+ }
+ 
+@@ -722,7 +782,7 @@ remove_from_fw_zone()
+         ''|*[!0-9]*) fw_zone_path="firewall.${fw_zone}" ;;
+         *) fw_zone_path="firewall.@zone[${fw_zone}]" ;;
+     esac
+-    origin_line=$(uci -q get ${fw_zone_path}.network)
++    origin_line=$(m01_net_uci -q get ${fw_zone_path}.network)
+     for network in $origin_line; do
+         if [ "$network" = "$if_name" ]; then
+             found=1
+@@ -732,19 +792,158 @@ remove_from_fw_zone()
+     done
+     [ "$found" = "1" ] || return 1
+ 
+-    uci -q delete ${fw_zone_path}.network
++    m01_net_uci -q delete ${fw_zone_path}.network
+     for network in $retained_networks; do
+-        uci -q add_list ${fw_zone_path}.network="$network"
++        m01_net_uci -q add_list ${fw_zone_path}.network="$network"
+     done
      return 0
  }
  
@@ -218,46 +458,46 @@ index 307b6ca..193eebf 100755
 +m01_relay_owned()
 +{
 +    local name="$1" owner
-+    owner=$(uci -q get "dhcp.$name.m01_owner")
++    owner=$(m01_net_uci -q get "dhcp.$name.m01_owner")
 +    [ "$owner" = "$modem_config" ] && return 0
 +    return 1
 +}
 +
 +m01_other_master()
 +{
-+    uci -q show dhcp | awk -F. -v own="$1" '$2!=own && $3=="master=\0471\047" {found=1} END {exit !found}'
++    m01_net_uci -q show dhcp | awk -F. -v own="$1" '$2!=own && $3=="master=\0471\047" {found=1} END {exit !found}'
 +}
 +
 +m01_lan_relay()
 +{
 +    local mode="$1" name="$2" owner key old value
-+    owner=$(uci -q get dhcp.lan.m01_owner)
++    owner=$(m01_net_uci -q get dhcp.lan.m01_owner)
 +    [ -z "$owner" ] || [ "$owner" = "$modem_config" ] || return 0
 +    if [ "$mode" = on ]; then
 +        [ -z "$owner" ] || return 0
-+        [ "$(uci -q get dhcp.lan)" = dhcp ] || return 0
++        [ "$(m01_net_uci -q get dhcp.lan)" = dhcp ] || return 0
 +        for key in ra dhcpv6 ndp; do
-+            old=$(uci -q get "dhcp.lan.$key")
-+            uci -q set "dhcp.lan.m01_prev_$key=${old:-unset}"
-+            uci -q set "dhcp.lan.$key=relay"
++            old=$(m01_net_uci -q get "dhcp.lan.$key")
++            m01_net_uci -q set "dhcp.lan.m01_prev_$key=${old:-unset}"
++            m01_net_uci -q set "dhcp.lan.$key=relay"
 +        done
-+        uci -q set "dhcp.lan.m01_owner=$modem_config"
++        m01_net_uci -q set "dhcp.lan.m01_owner=$modem_config"
 +    else
 +        [ "$owner" = "$modem_config" ] || return 0
 +        local restore=1
 +        if m01_other_master "$name"; then restore=0; fi
 +        for key in ra dhcpv6 ndp; do
-+            old=$(uci -q get "dhcp.lan.m01_prev_$key")
-+            value=$(uci -q get "dhcp.lan.$key")
++            old=$(m01_net_uci -q get "dhcp.lan.m01_prev_$key")
++            value=$(m01_net_uci -q get "dhcp.lan.$key")
 +            if [ "$restore" = 1 ] && [ "$value" = relay ]; then
 +                case "$old" in
-+                    unset) uci -q delete "dhcp.lan.$key" ;;
-+                    server|hybrid|disabled|relay) uci -q set "dhcp.lan.$key=$old" ;;
++                    unset) m01_net_uci -q delete "dhcp.lan.$key" ;;
++                    server|hybrid|disabled|relay) m01_net_uci -q set "dhcp.lan.$key=$old" ;;
 +                esac
 +            fi
-+            uci -q delete "dhcp.lan.m01_prev_$key"
++            m01_net_uci -q delete "dhcp.lan.m01_prev_$key"
 +        done
-+        uci -q delete dhcp.lan.m01_owner
++        m01_net_uci -q delete dhcp.lan.m01_owner
 +    fi
 +    dhcp_reload_flag=1
 +}
@@ -266,16 +506,86 @@ index 307b6ca..193eebf 100755
 +{
 +    local name="$1"
 +    if m01_relay_owned "$name"; then
-+        uci -q delete "dhcp.$name"
++        m01_net_uci -q delete "dhcp.$name"
 +        dhcp_reload_flag=1
 +    fi
 +    m01_lan_relay off "$name"
 +}
 +
++# Use a private delta for one setup attempt. Helpers also run outside set_if.
++m01_net_uci()
++{
++    if [ -z "$net_delta" ]; then uci "$@"; return $?; fi
++    [ "$1" != -q ] || shift
++    case "$1" in
++        get|show) uci -q -t "$net_delta" "$@"; return $?;;
++        delete) uci -q -t "$net_delta" get "$2" >/dev/null || return 0;;
++    esac
++    uci -q -t "$net_delta" "$@" || { net_error=1; return 1; }
++}
++
++# Mirror the target ifup's down/up calls after a single checked reload.
++# Its "interface not found" branch exits with the status of echo.
++m01_ifup()
++{
++    local payload
++    case "$1" in ''|*[!a-zA-Z0-9_]*) return 1;; esac
++    payload=$(printf '{"interface":"%s"}' "$1")
++    ubus call network.interface down "$payload" >/dev/null || return 1
++    ubus call network.interface up "$payload" >/dev/null
++}
++
++m01_sync_dns()
++{
++    local base="network.$interface_name" actual managed peer dns
++    actual=$(m01_net_uci -q get "$base.dns")
++    managed=$(m01_net_uci -q get "$base.m01_dns")
++    peer=$(m01_net_uci -q get "$base.peerdns")
++    # Only replace our last exact list. Unmarked legacy and manual DNS win.
++    [ "$managed" = "$actual" ] || return 0
++    if [ -n "$managed" ]; then
++        [ "$peer" = 0 ] || return 0
++    else
++        [ -z "$peer" ] || return 0
++    fi
++    [ "$actual" != "$dns_list" ] || return 0
++    m01_net_uci -q delete "$base.dns"
++    if [ -n "$dns_list" ]; then
++        for dns in $dns_list; do m01_net_uci add_list "$base.dns=$dns"; done
++        m01_net_uci set "$base.peerdns=0"
++        m01_net_uci set "$base.m01_dns=$dns_list"
++    else
++        m01_net_uci -q delete "$base.peerdns"
++        m01_net_uci -q delete "$base.m01_dns"
++    fi
++    v4_changed=1
++    network_reload_flag=1
++}
++
  set_if()
  {
+-    qmodem_config_lock || return 1
++    local net_delta net_error=0 net_locked=1 recover=0 rc
++    local marker="$MODEM_RUNDIR/${modem_config}_dir/network.pending"
++    net_delta=$(mktemp -d /tmp/m01-net.XXXXXX) || return 1
++    [ ! -e "$marker" ] || recover=1
++    if qmodem_config_lock; then
++        m01_apply_if
++        rc=$?
++        [ "$net_locked" = 0 ] || qmodem_config_unlock
++    else
++        rc=1
++    fi
++    rm -f "$net_delta/network" "$net_delta/dhcp" "$net_delta/firewall" "$net_delta/qmodem"
++    rmdir "$net_delta" 2>/dev/null || :
++    [ "$rc" = 0 ] || m_debug "Network setup failed; dial stopped"
++    return "$rc"
++}
++
++m01_apply_if()
++{
 +    case "$ra_master" in 1|on|true|yes) ra_master=1;; *) ra_master=0;; esac
-+    local env4 env6 v4_changed=0 v6_changed=0 removed=0 ethernet_check=""
++    local env4 env6 v4_changed=0 v6_changed=0 ethernet_check=""
 +    local interface interfacev6 num target_netcard set_modem_netcard
 +    local firewall_reload_flag dhcp_reload_flag network_reload_flag interface_update_flag
 +    case "$pdp_type" in
@@ -288,10 +598,13 @@ index 307b6ca..193eebf 100755
 +    if [ -n "$ethernet_5g" ] && [ -d "/sys/class/net/$ethernet_5g" ]; then
 +        ethernet_check=$(handle_5gethernet)
 +    fi
-     qmodem_config_lock || return 1
      if ! qmodem_interface_owned "$interface_name" || ! qmodem_interface_owned "$interface6_name"; then
          m_debug "interface alias belongs to another owner: $interface_name"
-@@ -803,110 +908,15 @@ set_if()
+-        qmodem_config_unlock
+         return 1
+     fi
+     firewall_reload_flag=0
+@@ -803,123 +1002,26 @@ set_if()
          env4="1"
          env6="0"
      fi
@@ -302,7 +615,7 @@ index 307b6ca..193eebf 100755
 -        network_reload_flag=1
 -    fi
      num=$(qmodem_wan_zone)
-     [ -n "$num" ] || { qmodem_config_unlock; return 1; }
+-    [ -n "$num" ] || { qmodem_config_unlock; return 1; }
 -    if [ "$env4" -eq 1 ];then
 -        if [ -z "$interface" ];then
 -            uci set network.${interface_name}=interface
@@ -390,6 +703,7 @@ index 307b6ca..193eebf 100755
 -        fi
 -    fi
 -
++    [ -n "$num" ] || { return 1; }
  
 +    # Resolve physical / bridge target_netcard first so IPv4 and IPv6 can be compared independently
      set_modem_netcard=$modem_netcard
@@ -401,11 +715,37 @@ index 307b6ca..193eebf 100755
 +    if [ "$ethernet_check" = 1 ] && [ -n "$ethernet_5g" ] && [ -d "/sys/class/net/$ethernet_5g" ]; then
          set_modem_netcard=$ethernet_5g
      fi
-+    [ -n "$set_modem_netcard" ] || { qmodem_config_unlock; return 1; }
++    [ -n "$set_modem_netcard" ] || { return 1; }
      if [ "$bridge_manager" = "misectel-interface-v1" ]; then
          if [ "$bridge_enabled" = "1" ]; then
              if ! external_bridge_manager apply "$set_modem_netcard"; then
-@@ -939,29 +949,149 @@ set_if()
+                 ifdown "${interface_name}" >/dev/null 2>&1
+                 m_debug "managed bridge setup failed; interface remains down"
+-                qmodem_config_unlock
+                 return 1
+             fi
+             target_netcard="$bridge_device_name"
+         else
+             if ! external_bridge_manager release "$set_modem_netcard"; then
+                 m_debug "managed bridge release failed"
+-                qmodem_config_unlock
+                 return 1
+             fi
+             target_netcard="$set_modem_netcard"
+@@ -927,7 +1029,6 @@ set_if()
+     elif [ "$bridge_enabled" = "1" ]; then
+         if ! ensure_bridge_passthrough "$set_modem_netcard"; then
+             m_debug "modem bridge port policy failed; interface remains down"
+-            qmodem_config_unlock
+             return 1
+         fi
+         if ! ensure_bridge_management_interface; then
+@@ -935,52 +1036,189 @@ set_if()
+         fi
+         target_netcard="$bridge_device_name"
+     else
+-        cleanup_bridge_passthrough || { qmodem_config_unlock; return 1; }
++        cleanup_bridge_passthrough || { return 1; }
          target_netcard="$set_modem_netcard"
      fi
      [ -z "$target_netcard" ] && target_netcard="$set_modem_netcard"
@@ -418,50 +758,36 @@ index 307b6ca..193eebf 100755
 -    origin_proto=$(uci -q get network.$interface_name.proto)
 -    if [ "$origin_netcard" == "$target_netcard" ] && [ "$origin_device" == "$target_netcard" ] && [ "$origin_metric" == "$metric" ] && [ "$origin_proto" == "$proto" ];then
 -        m_debug "interface $interface_name already set to $target_netcard"
--    else
--        uci set network.${interface_name}.ifname="${target_netcard}"
--        uci set network.${interface_name}.device="${target_netcard}"
--        uci set network.${interface_name}.modem_config="${modem_config}"
--        if [ "$env4" -eq 1 ];then
 +
-+    interface=$(uci -q get "network.${interface_name}")
-+    interfacev6=$(uci -q get "network.${interface6_name}")
++    interface=$(m01_net_uci -q get "network.${interface_name}")
++    interfacev6=$(m01_net_uci -q get "network.${interface6_name}")
 +    v4_changed=0
 +    v6_changed=0
 +
 +    # --- IPv4 lifecycle (only touched when env4=1; cleanly deleted when env4=0) ---
 +    if [ "$env4" -eq 1 ]; then
 +        if [ -z "$interface" ]; then
-+            uci set network.${interface_name}='interface'
-+            uci set network.${interface_name}.modem_config="${modem_config}"
-             uci set network.${interface_name}.proto="${proto}"
-+            uci set network.${interface_name}.defaultroute='1'
-             uci set network.${interface_name}.metric="${metric}"
-+            uci set network.${interface_name}.ifname="${target_netcard}"
-+            uci set network.${interface_name}.device="${target_netcard}"
-+            uci -q delete network.${interface_name}.dns
-+            if [ -n "$dns_list" ]; then
-+                uci set network.${interface_name}.peerdns='0'
-+                for dns in $dns_list; do
-+                    uci add_list network.${interface_name}.dns="${dns}"
-+                done
-+            else
-+                uci -q delete network.${interface_name}.peerdns
-+            fi
++            m01_net_uci set network.${interface_name}='interface'
++            m01_net_uci set network.${interface_name}.modem_config="${modem_config}"
++            m01_net_uci set network.${interface_name}.proto="${proto}"
++            m01_net_uci set network.${interface_name}.defaultroute='1'
++            m01_net_uci set network.${interface_name}.metric="${metric}"
++            m01_net_uci set network.${interface_name}.ifname="${target_netcard}"
++            m01_net_uci set network.${interface_name}.device="${target_netcard}"
 +            v4_changed=1
 +            network_reload_flag=1
 +            m_debug "create interface $interface_name with proto $proto and metric $metric"
 +        else
-+            if [ "$(uci -q get network.${interface_name}.ifname)" != "$target_netcard" ] || \
-+               [ "$(uci -q get network.${interface_name}.device)" != "$target_netcard" ] || \
-+               [ "$(uci -q get network.${interface_name}.proto)" != "$proto" ] || \
-+               [ "$(uci -q get network.${interface_name}.metric)" != "$metric" ] || \
-+               [ "$(uci -q get network.${interface_name}.modem_config)" != "$modem_config" ]; then
-+                uci set network.${interface_name}.ifname="${target_netcard}"
-+                uci set network.${interface_name}.device="${target_netcard}"
-+                uci set network.${interface_name}.modem_config="${modem_config}"
-+                uci set network.${interface_name}.proto="${proto}"
-+                uci set network.${interface_name}.metric="${metric}"
++            if [ "$(m01_net_uci -q get network.${interface_name}.ifname)" != "$target_netcard" ] || \
++               [ "$(m01_net_uci -q get network.${interface_name}.device)" != "$target_netcard" ] || \
++               [ "$(m01_net_uci -q get network.${interface_name}.proto)" != "$proto" ] || \
++               [ "$(m01_net_uci -q get network.${interface_name}.metric)" != "$metric" ] || \
++               [ "$(m01_net_uci -q get network.${interface_name}.modem_config)" != "$modem_config" ]; then
++                m01_net_uci set network.${interface_name}.ifname="${target_netcard}"
++                m01_net_uci set network.${interface_name}.device="${target_netcard}"
++                m01_net_uci set network.${interface_name}.modem_config="${modem_config}"
++                m01_net_uci set network.${interface_name}.proto="${proto}"
++                m01_net_uci set network.${interface_name}.metric="${metric}"
 +                v4_changed=1
 +                interface_update_flag=1
 +                m_debug "set interface $interface_name to $target_netcard"
@@ -469,20 +795,28 @@ index 307b6ca..193eebf 100755
 +                m_debug "interface $interface_name already set to $target_netcard"
 +            fi
 +        fi
-+        local wwan_num=$(uci -q get firewall.$num.network | grep -w "${interface_name}" | wc -l)
++        m01_sync_dns
++        local wwan_num=$(m01_net_uci -q get firewall.$num.network | grep -w "${interface_name}" | wc -l)
 +        if [ "$wwan_num" = "0" ]; then
 +            append_to_fw_zone $num ${interface_name}
 +            firewall_reload_flag=1
 +        fi
-+    else
+     else
+-        uci set network.${interface_name}.ifname="${target_netcard}"
+-        uci set network.${interface_name}.device="${target_netcard}"
+-        uci set network.${interface_name}.modem_config="${modem_config}"
+-        if [ "$env4" -eq 1 ];then
+-            uci set network.${interface_name}.proto="${proto}"
+-            uci set network.${interface_name}.metric="${metric}"
 +        if [ -n "$interface" ]; then
-+            uci delete network.${interface_name}
++            m01_net_uci delete network.${interface_name}
 +            remove_from_fw_zone "$num" "$interface_name" && firewall_reload_flag=1
-+            removed=1
 +            network_reload_flag=1
 +            m_debug "delete interface $interface_name"
          fi
 -        if [ "$env6" -eq 1 ];then
+-            uci set network.${interface6_name}.proto="${protov6}"
+-            uci set network.${interface6_name}.metric="${metric}"
 +    fi
 +
 +    # --- IPv6 lifecycle (ipv4v6 -> @interface_name; ipv6 -> target_netcard; ip -> deleted + dhcp.<v6> deleted) ---
@@ -491,32 +825,32 @@ index 307b6ca..193eebf 100755
 +        [ "$env4" -eq 0 ] && target_v6_dev="${target_netcard}"
 +
 +        if [ -z "$interfacev6" ]; then
-+            uci set network.${interface6_name}='interface'
-+            uci set network.${interface6_name}.modem_config="${modem_config}"
-             uci set network.${interface6_name}.proto="${protov6}"
-+            uci set network.${interface6_name}.ifname="${target_v6_dev}"
-+            uci set network.${interface6_name}.device="${target_v6_dev}"
-             uci set network.${interface6_name}.metric="${metric}"
++            m01_net_uci set network.${interface6_name}='interface'
++            m01_net_uci set network.${interface6_name}.modem_config="${modem_config}"
++            m01_net_uci set network.${interface6_name}.proto="${protov6}"
++            m01_net_uci set network.${interface6_name}.ifname="${target_v6_dev}"
++            m01_net_uci set network.${interface6_name}.device="${target_v6_dev}"
++            m01_net_uci set network.${interface6_name}.metric="${metric}"
 +            v6_changed=1
 +            network_reload_flag=1
 +            m_debug "create interface $interface6_name with proto $protov6 device $target_v6_dev and metric $metric"
 +        else
-+            if [ "$(uci -q get network.${interface6_name}.ifname)" != "$target_v6_dev" ] || \
-+               [ "$(uci -q get network.${interface6_name}.device)" != "$target_v6_dev" ] || \
-+               [ "$(uci -q get network.${interface6_name}.proto)" != "$protov6" ] || \
-+               [ "$(uci -q get network.${interface6_name}.metric)" != "$metric" ] || \
-+               [ "$(uci -q get network.${interface6_name}.modem_config)" != "$modem_config" ]; then
-+                uci set network.${interface6_name}.ifname="${target_v6_dev}"
-+                uci set network.${interface6_name}.device="${target_v6_dev}"
-+                uci set network.${interface6_name}.modem_config="${modem_config}"
-+                uci set network.${interface6_name}.proto="${protov6}"
-+                uci set network.${interface6_name}.metric="${metric}"
++            if [ "$(m01_net_uci -q get network.${interface6_name}.ifname)" != "$target_v6_dev" ] || \
++               [ "$(m01_net_uci -q get network.${interface6_name}.device)" != "$target_v6_dev" ] || \
++               [ "$(m01_net_uci -q get network.${interface6_name}.proto)" != "$protov6" ] || \
++               [ "$(m01_net_uci -q get network.${interface6_name}.metric)" != "$metric" ] || \
++               [ "$(m01_net_uci -q get network.${interface6_name}.modem_config)" != "$modem_config" ]; then
++                m01_net_uci set network.${interface6_name}.ifname="${target_v6_dev}"
++                m01_net_uci set network.${interface6_name}.device="${target_v6_dev}"
++                m01_net_uci set network.${interface6_name}.modem_config="${modem_config}"
++                m01_net_uci set network.${interface6_name}.proto="${protov6}"
++                m01_net_uci set network.${interface6_name}.metric="${metric}"
 +                v6_changed=1
 +                interface_update_flag=1
 +                m_debug "set interface $interface6_name to $target_v6_dev"
 +            fi
 +        fi
-+        local wwan6_num=$(uci -q get firewall.$num.network | grep -w "${interface6_name}" | wc -l)
++        local wwan6_num=$(m01_net_uci -q get firewall.$num.network | grep -w "${interface6_name}" | wc -l)
 +        if [ "$wwan6_num" = "0" ]; then
 +            append_to_fw_zone $num ${interface6_name}
 +            firewall_reload_flag=1
@@ -525,34 +859,34 @@ index 307b6ca..193eebf 100755
 +        # Relay wins over stale extend_prefix. Prefix extension requires explicit relay opt-out.
 +        local desired_extend=""
 +        if [ "$ra_master" = 0 ] && [ "$extend_prefix" = 1 ]; then desired_extend=1; fi
-+        if [ "$(uci -q get network.${interface6_name}.extendprefix)" != "$desired_extend" ]; then
++        if [ "$(m01_net_uci -q get network.${interface6_name}.extendprefix)" != "$desired_extend" ]; then
 +            if [ -n "$desired_extend" ]; then
-+                uci set network.${interface6_name}.extendprefix=1
++                m01_net_uci set network.${interface6_name}.extendprefix=1
 +            else
-+                uci -q delete network.${interface6_name}.extendprefix
++                m01_net_uci -q delete network.${interface6_name}.extendprefix
 +            fi
 +            v6_changed=1
 +            network_reload_flag=1
 +        fi
 +        if [ "$ra_master" = 0 ] || m01_other_master "$interface6_name"; then
 +            m01_release_relay "$interface6_name"
-+        elif ! uci -q get "dhcp.$interface6_name" >/dev/null || m01_relay_owned "$interface6_name"; then
-+            if [ "$(uci -q get dhcp.${interface6_name})" != "dhcp" ] || \
-+               [ "$(uci -q get dhcp.${interface6_name}.interface)" != "${interface6_name}" ] || \
-+               [ "$(uci -q get dhcp.${interface6_name}.ra)" != "relay" ] || \
-+               [ "$(uci -q get dhcp.${interface6_name}.dhcpv6)" != "relay" ] || \
-+               [ "$(uci -q get dhcp.${interface6_name}.ndp)" != "relay" ] || \
-+               [ "$(uci -q get dhcp.${interface6_name}.master)" != "1" ] || \
-+               [ "$(uci -q get dhcp.${interface6_name}.ignore)" != "1" ] || \
-+               [ "$(uci -q get dhcp.${interface6_name}.m01_owner)" != "$modem_config" ]; then
-+                uci set dhcp.${interface6_name}='dhcp'
-+                uci set dhcp.${interface6_name}.interface="${interface6_name}"
-+                uci set dhcp.${interface6_name}.ra='relay'
-+                uci set dhcp.${interface6_name}.dhcpv6='relay'
-+                uci set dhcp.${interface6_name}.ndp='relay'
-+                uci set dhcp.${interface6_name}.master='1'
-+                uci set dhcp.${interface6_name}.ignore='1'
-+                uci set dhcp.${interface6_name}.m01_owner="$modem_config"
++        elif ! m01_net_uci -q get "dhcp.$interface6_name" >/dev/null || m01_relay_owned "$interface6_name"; then
++            if [ "$(m01_net_uci -q get dhcp.${interface6_name})" != "dhcp" ] || \
++               [ "$(m01_net_uci -q get dhcp.${interface6_name}.interface)" != "${interface6_name}" ] || \
++               [ "$(m01_net_uci -q get dhcp.${interface6_name}.ra)" != "relay" ] || \
++               [ "$(m01_net_uci -q get dhcp.${interface6_name}.dhcpv6)" != "relay" ] || \
++               [ "$(m01_net_uci -q get dhcp.${interface6_name}.ndp)" != "relay" ] || \
++               [ "$(m01_net_uci -q get dhcp.${interface6_name}.master)" != "1" ] || \
++               [ "$(m01_net_uci -q get dhcp.${interface6_name}.ignore)" != "1" ] || \
++               [ "$(m01_net_uci -q get dhcp.${interface6_name}.m01_owner)" != "$modem_config" ]; then
++                m01_net_uci set dhcp.${interface6_name}='dhcp'
++                m01_net_uci set dhcp.${interface6_name}.interface="${interface6_name}"
++                m01_net_uci set dhcp.${interface6_name}.ra='relay'
++                m01_net_uci set dhcp.${interface6_name}.dhcpv6='relay'
++                m01_net_uci set dhcp.${interface6_name}.ndp='relay'
++                m01_net_uci set dhcp.${interface6_name}.master='1'
++                m01_net_uci set dhcp.${interface6_name}.ignore='1'
++                m01_net_uci set dhcp.${interface6_name}.m01_owner="$modem_config"
 +                dhcp_reload_flag=1
 +            fi
 +            m01_lan_relay on "$interface6_name"
@@ -560,9 +894,8 @@ index 307b6ca..193eebf 100755
 +    else
 +        m01_release_relay "$interface6_name"
 +        if [ -n "$interfacev6" ]; then
-+            uci delete network.${interface6_name}
++            m01_net_uci delete network.${interface6_name}
 +            remove_from_fw_zone "$num" "$interface6_name" && firewall_reload_flag=1
-+            removed=1
 +            network_reload_flag=1
 +            m_debug "delete interface $interface6_name"
          fi
@@ -570,25 +903,52 @@ index 307b6ca..193eebf 100755
 -        m_debug "set interface $interface_name to $target_netcard"
      fi
  
-     [ "$bridge_qmodem_dirty" -eq 0 ] || uci commit qmodem
-@@ -970,17 +1100,24 @@ set_if()
-     [ "$dhcp_reload_flag" -eq 0 ] || uci commit dhcp
+-    [ "$bridge_qmodem_dirty" -eq 0 ] || uci commit qmodem
+-    if [ "$network_reload_flag" -eq 1 ] || [ "$interface_update_flag" -eq 1 ] || [ "$bridge_network_dirty" -eq 1 ]; then uci commit network; fi
+-    [ "$firewall_reload_flag" -eq 0 ] || uci commit firewall
+-    [ "$dhcp_reload_flag" -eq 0 ] || uci commit dhcp
++    local pkg packages="" pending
++    [ "$bridge_qmodem_dirty" = 0 ] || packages="qmodem"
++    if [ "$network_reload_flag$interface_update_flag$bridge_network_dirty" != 000 ]; then
++        packages="$packages network"
++    fi
++    [ "$firewall_reload_flag" = 0 ] || packages="$packages firewall"
++    [ "$dhcp_reload_flag" = 0 ] || packages="$packages dhcp"
++    [ "$net_error" = 0 ] || { m_debug "UCI staging failed"; return 1; }
++    if [ -n "$packages" ]; then
++        # Do not commit another client's pending edits. No global revert.
++        for pkg in $packages; do
++            pending=$(uci -q changes "$pkg") || return 1
++            [ -z "$pending" ] || { m_debug "Pending UCI changes in $pkg"; return 1; }
++        done
++        touch "$marker" || return 1
++        for pkg in $packages; do
++            uci -t "$net_delta" commit "$pkg" || { m_debug "Commit failed for $pkg"; return 1; }
++        done
++    fi
      qmodem_config_unlock
-     if [ "$network_reload_flag" -eq 1 ] || [ "$interface_update_flag" -eq 1 ] || [ "$bridge_network_dirty" -eq 1 ]; then
+-    if [ "$network_reload_flag" -eq 1 ] || [ "$interface_update_flag" -eq 1 ] || [ "$bridge_network_dirty" -eq 1 ]; then
 -        if [ "$bridge_network_dirty" -eq 1 ]; then /etc/init.d/network restart
 -        else ifup "$interface_name"; [ "$env6" != 1 ] || ifup "$interface6_name"; fi
-+        if [ "$bridge_network_dirty" -eq 1 ]; then
-+            /etc/init.d/network restart
-+        elif [ "$removed" = 1 ] && [ "$v4_changed" = 0 ] && [ "$v6_changed" = 0 ]; then
-+            ubus call network reload >/dev/null
-+        else
-+            [ "$env4" != 1 ] || [ "$v4_changed" != 1 ] || ifup "$interface_name"
-+            [ "$env6" != 1 ] || [ "$v6_changed" != 1 ] || ifup "$interface6_name"
-+        fi
++    net_locked=0
++    if [ "$bridge_network_dirty" = 1 ]; then
++        /etc/init.d/network restart || return 1
++    elif [ "$recover$network_reload_flag$interface_update_flag" != 000 ]; then
++        ubus call network reload >/dev/null || return 1
++    fi
++    if [ "$recover" = 1 ] || [ "$firewall_reload_flag" = 1 ]; then
++        /etc/init.d/firewall restart || return 1
++    fi
++    if [ "$recover" = 1 ] || [ "$dhcp_reload_flag" = 1 ]; then
++        /etc/init.d/odhcpd reload || return 1
      fi
-     [ "$firewall_reload_flag" -eq 0 ] || /etc/init.d/firewall restart
+-    [ "$firewall_reload_flag" -eq 0 ] || /etc/init.d/firewall restart
 -    [ "$dhcp_reload_flag" -eq 0 ] || /etc/init.d/dhcp restart
-+    [ "$dhcp_reload_flag" -eq 0 ] || /etc/init.d/odhcpd reload
++    if [ "$bridge_network_dirty" != 1 ]; then
++        if [ "$env4" = 1 ] && [ "$v4_changed$recover" != 00 ]; then m01_ifup "$interface_name" || return 1; fi
++        if [ "$env6" = 1 ] && [ "$v6_changed$recover" != 00 ]; then m01_ifup "$interface6_name" || return 1; fi
++    fi
++    rm -f "$marker" || return 1
      return 0
  }
  
@@ -599,7 +959,7 @@ index 307b6ca..193eebf 100755
      network_reload_needed=0
      qmodem_reload_needed=0
      firewall_reload_flag=0
-@@ -998,10 +1135,11 @@ flush_if()
+@@ -998,10 +1236,11 @@ flush_if()
      set_led "sim" $modem_config 0
      m_debug "delete interface $interface_name"
      uci commit network
@@ -612,7 +972,7 @@ index 307b6ca..193eebf 100755
      if [ "$firewall_reload_flag" -eq 1 ]; then
          /etc/init.d/firewall restart
      fi
-@@ -1022,7 +1160,9 @@ flush_ip_cb()
+@@ -1022,7 +1261,9 @@ flush_ip_cb()
          for zone in $(uci -q show firewall | sed -n "s/^firewall\.\(.*\)=zone$/\1/p"); do
              remove_from_fw_zone "$zone" "$network_cfg" && firewall_reload_flag=1
          done
@@ -623,7 +983,21 @@ index 307b6ca..193eebf 100755
          uci delete network.$network_cfg
          network_reload_needed=1
      fi
-@@ -1268,8 +1408,13 @@ qmi_dial()
+@@ -1049,8 +1290,13 @@ dial(){
+         fi;;
+     esac
+     m_debug "modem_path=$modem_path,driver=$driver,interface=$interface_name,at_port=$at_port,using_sim_slot:$sim_slot,dns_list:$dns_list,bridge_enabled:$bridge_enabled,bridge_ports:$bridge_ports_selected,bridge_management_ip:$bridge_management_ip"
++    local prepare_last="" prepare_skips=0
+     while [ "$dial_prepare" != 1 ] ; do
+         sleep 5
++        # This process has not launched CM yet. Keep the same inode.
++        if [ -f "$log_file" ] && [ "$(wc -c < "$log_file")" -ge 262144 ]; then
++            : > "$log_file" || return 1
++        fi
+         update_config
+         [ "$state" != disabled ] && [ "$enable_dial" = 1 ] && [ "$global_dial" != 0 ] || return 1
+         check_dial_prepare
+@@ -1268,8 +1514,13 @@ qmi_dial()
          [ -n "$metric" ] && cmd_line="$cmd_line"
      fi
      cmd_line="$cmd_line -f $log_file"
@@ -638,7 +1012,7 @@ index 307b6ca..193eebf 100755
          $cmd_line &
          local cm_pid=$!
          echo "$cm_pid" > "${MODEM_RUNDIR}/${modem_config}_dir/$modem_config.pid"
-@@ -1277,8 +1422,18 @@ qmi_dial()
+@@ -1277,8 +1528,18 @@ qmi_dial()
          m_debug "pid: $!"
          wait "$cm_pid"
          [ "$(cat "$MODEM_RUNDIR/${modem_config}_dir/generation" 2>/dev/null)" = "$QMODEM_GENERATION" ] || return
@@ -660,7 +1034,7 @@ index 307b6ca..193eebf 100755
  }
  
 diff --git a/application/qmodem/files/usr/share/qmodem/modem_hook.sh b/application/qmodem/files/usr/share/qmodem/modem_hook.sh
-index a08c666..a585df7 100755
+index a08c666..39bc54d 100755
 --- a/application/qmodem/files/usr/share/qmodem/modem_hook.sh
 +++ b/application/qmodem/files/usr/share/qmodem/modem_hook.sh
 @@ -38,7 +38,13 @@ _execute_ats(){
@@ -677,6 +1051,20 @@ index a08c666..a585df7 100755
      local enabled lockcell_delay
  
      [ "$init_type" = "post_init" ] || return 0
+@@ -73,10 +79,11 @@ fi
+ 
+ 
+ config_list_foreach $config_section ${cfg_prefix}_at_cmds   _execute_ats
+-_execute_lockcell_boot_hook
++direct_state=direct-ready
++_execute_lockcell_boot_hook || direct_state=direct-degraded
+ 
+ if [ "$init_type" = post_init ] && [ "${use_ubus:-1}" != 1 ] &&
+ 	[ -x /usr/sbin/qmodem-settings ]; then
+-	/usr/sbin/qmodem-settings direct-ready "$config_section" >/dev/null 2>&1 ||
++	/usr/sbin/qmodem-settings "$direct_state" "$config_section" >/dev/null 2>&1 ||
+ 		m_debug "$config_section: direct settings completion state failed"
+ fi
 diff --git a/application/qmodem/files/usr/share/qmodem/modem_util.sh b/application/qmodem/files/usr/share/qmodem/modem_util.sh
 index b857986..832dd1a 100755
 --- a/application/qmodem/files/usr/share/qmodem/modem_util.sh
@@ -699,7 +1087,7 @@ index b857986..832dd1a 100755
    local vendor_name="${vendor:-${manufacturer:-core}}"
    local platform_name="${platform:-unknown}"
 diff --git a/application/qmodem/files/usr/share/qmodem/vendor/quectel.sh b/application/qmodem/files/usr/share/qmodem/vendor/quectel.sh
-index 16dd7f9..5e1c30d 100755
+index 16dd7f9..9effe0e 100755
 --- a/application/qmodem/files/usr/share/qmodem/vendor/quectel.sh
 +++ b/application/qmodem/files/usr/share/qmodem/vendor/quectel.sh
 @@ -956,30 +956,12 @@ set_lockband()
@@ -881,12 +1269,12 @@ index 16dd7f9..5e1c30d 100755
  }
  
  get_neighborcell_lte(){
-@@ -1274,7 +1339,17 @@ set_neighborcell(){
+@@ -1274,7 +1339,21 @@ set_neighborcell(){
      case $platform in
          "lte12"|\
          "qualcomm")
 -            lockcell_qualcomm
-+            local action verified=0 saved=0 lock_status=invalid
++            local action verified=0 saved=0 ok4=0 ok5=0 lock_status=invalid
 +            action=$(printf '%s' "$json_param" | jq -r '.action // empty')
 +            mkdir -p /var/run/qmodem /var/lock
 +            m01_manual 5>/var/lock/m01-cell.lock || :
@@ -895,12 +1283,16 @@ index 16dd7f9..5e1c30d 100755
 +            json_add_string lock_status "$lock_status"
 +            json_add_boolean verified "$verified"
 +            json_add_boolean boot_hook_saved "$saved"
++            if [ "$action" = unlock ]; then
++                json_add_boolean nr_free "$ok5"
++                json_add_boolean lte_free "$ok4"
++            fi
 +            json_close_object
 +            return 0
              ;;
          "unisoc")
              lockcell_unisoc
-@@ -1298,27 +1373,6 @@ set_neighborcell(){
+@@ -1298,27 +1377,6 @@ set_neighborcell(){
      json_close_object
  }
  
@@ -929,10 +1321,19 @@ index 16dd7f9..5e1c30d 100755
      if [ -z "$pci" ] && [ -z "$arfcn" ]; then
          res1=$(cmd_qnwlock_unlock "$at_port" "common/5g")
 diff --git a/application/qmodem_settings/files/usr/sbin/qmodem-settings b/application/qmodem_settings/files/usr/sbin/qmodem-settings
-index be134d8..2819fab 100644
+index be134d8..89e0903 100644
 --- a/application/qmodem_settings/files/usr/sbin/qmodem-settings
 +++ b/application/qmodem_settings/files/usr/sbin/qmodem-settings
-@@ -101,6 +101,14 @@ request_sms_resync()
+@@ -6,7 +6,7 @@
+ SUPPORTS=/usr/share/qmodem/modem_support.json
+ STATE_DIR=/var/run/qmodem/settings
+ OWNER=qmodem.settings
+-LOCK_DIR=/var/run/qmodem/settings.lock
++LOCK_FILE=/var/lock/qmodem-settings.lock
+ 
+ valid_id()
+ {
+@@ -101,6 +101,33 @@ request_sms_resync()
  	ubus send qmodem.sms.control "$(json_dump)" >/dev/null 2>&1
  }
  
@@ -944,10 +1345,44 @@ index be134d8..2819fab 100644
 +}
 +m01_renew() { renew_lease; }
 +
++acquire_settings_lease()
++{
++    local result
++	json_init
++	json_add_string at_port "$at_port"
++	json_add_string owner "$OWNER"
++	json_add_int ttl 300
++	result=$(ubus call at-daemon lease_acquire "$(json_dump)") || result=
++	lease_token=$(printf '%s' "$result" | jsonfilter -e '@.token')
++    [ -n "$lease_token" ]
++}
++
++wait_for_cell()
++{
++    release_lease || return 1
++    sleep "$1"
++    acquire_settings_lease
++}
++
  apply_one()
  {
  	local section="$1" model mode use_ubus mem1 mem2 mem3 firmware setup prefix result status delay
-@@ -146,16 +154,24 @@ apply_one()
+@@ -131,13 +158,7 @@ apply_one()
+ 	result=$(ubus call at-daemon open "$(json_dump)") || result=
+ 	status=$(printf '%s' "$result" | jsonfilter -e '@.status')
+ 	[ "$status" = success ] || { write_state "$section" ready_degraded at_port_open_failed; return 1; }
+-	json_init
+-	json_add_string at_port "$at_port"
+-	json_add_string owner "$OWNER"
+-	json_add_int ttl 300
+-	result=$(ubus call at-daemon lease_acquire "$(json_dump)") || result=
+-	lease_token=$(printf '%s' "$result" | jsonfilter -e '@.token')
+-	[ -n "$lease_token" ] || { write_state "$section" ready_degraded at_port_busy; return 1; }
++	acquire_settings_lease || { write_state "$section" ready_degraded at_port_busy; return 1; }
+ 	[ "$delay" -eq 0 ] || sleep "$delay"
+ 
+ 	case "$mem1:$mem2:$mem3" in
+@@ -146,16 +167,30 @@ apply_one()
  	esac
  	[ -n "$degraded" ] || send_at "AT+CPMS=\"$mem1\",\"$mem2\",\"$mem3\"" >/dev/null || degraded=sms_storage_failed
  	config_list_foreach "$section" post_init_at_cmds apply_command
@@ -963,7 +1398,13 @@ index be134d8..2819fab 100644
 -	esac
 +	case "$(printf '%s' "$model" | tr A-Z a-z)" in
 +        rm500q-gl)
-+            m01_boot "$section" || degraded=${degraded:-cell_policy_unverified}
++            m01_boot "$section" wait_for_cell || {
++                degraded=${degraded:-cell_policy_unverified}
++                if [ -z "$lease_token" ]; then
++                    write_state "$section" ready_degraded "$degraded"
++                    return 0
++                fi
++            }
 +            ;;
 +        *)
 +            config_get status "$section" lockcell_boot_hook_enabled 0
@@ -982,7 +1423,7 @@ index be134d8..2819fab 100644
  
  	if [ "$mode" = database_urc ]; then
  		result=$(send_at 'AT+CGMR') || degraded=firmware_query_failed
-@@ -185,6 +201,7 @@ apply_one()
+@@ -185,6 +220,7 @@ apply_one()
  	[ "$sms_resync" -ne 1 ] || request_sms_resync "$section"
  	if [ -n "$degraded" ]; then
  		write_state "$section" ready_degraded "$degraded"
@@ -990,6 +1431,39 @@ index be134d8..2819fab 100644
  		return 1
  	fi
  	write_state "$section" ready complete
+@@ -211,16 +247,14 @@ mark_direct_ready()
+ }
+ 
+ run_locked()
+-{
+-	local rc
+-	mkdir "$LOCK_DIR" 2>/dev/null || return 1
+-	trap 'release_lease >/dev/null 2>&1 || true; rmdir "$LOCK_DIR" 2>/dev/null || true' EXIT INT TERM
+-	"$@"
+-	rc=$?
+-	trap - EXIT INT TERM
+-	rmdir "$LOCK_DIR" 2>/dev/null || true
+-	return $rc
+-}
++(
++    mkdir -p /var/lock || exit 1
++    exec 9>"$LOCK_FILE"
++    flock -n 9 || exit 1
++    trap 'release_lease >/dev/null 2>&1 || true' EXIT
++    trap 'exit 1' INT TERM
++    "$@"
++)
+ 
+ watch_daemon()
+ {
+@@ -248,6 +282,7 @@ case "$1" in
+ 	apply) run_locked apply_one "$2";;
+ 	apply-all) run_locked apply_all;;
+ 	direct-ready) mark_direct_ready "$2";;
++    direct-degraded) valid_id "$2" && write_state "$2" ready_degraded cell_policy_unverified;;
+ 	watch) watch_daemon;;
+ 	status)
+ 		valid_id "$2" && [ -f "$STATE_DIR/$2.json" ] && cat "$STATE_DIR/$2.json"
 diff --git a/application/qmodem_smsd/src/main.c b/application/qmodem_smsd/src/main.c
 index 3db30cb..c3bc2a4 100644
 --- a/application/qmodem_smsd/src/main.c
@@ -1136,10 +1610,10 @@ index 830afdd..379d351 100644
  
  	// Get network preference
 diff --git a/luci/luci-app-qmodem-next/htdocs/luci-static/resources/view/qmodem/config_advanced.js b/luci/luci-app-qmodem-next/htdocs/luci-static/resources/view/qmodem/config_advanced.js
-index dea8f28..bba16d1 100644
+index dea8f28..e4ec83e 100644
 --- a/luci/luci-app-qmodem-next/htdocs/luci-static/resources/view/qmodem/config_advanced.js
 +++ b/luci/luci-app-qmodem-next/htdocs/luci-static/resources/view/qmodem/config_advanced.js
-@@ -631,7 +631,22 @@ return view.extend({
+@@ -631,7 +631,30 @@ return view.extend({
  		});
  	},
  
@@ -1156,6 +1630,14 @@ index dea8f28..bba16d1 100644
 +        var msg = ok ? '已回读确认，开机策略已同步。实际驻留请查看服务小区。' :
 +            (r.verified === true ? '模组回读成功，开机策略或运行标记未确认。' :
 +            '未能确认操作结果，请先核对当前锁和开机策略，勿连续重试。');
++        if (!ok && action === 'unlock') {
++            msg = r.lock_status === 'cancel_failed' ?
++                '无法确认开机策略已取消，未下发解锁。请核对未提交配置与开机锁。' :
++                '5G ' + (r.nr_free === true ? '已解锁' : '未确认') +
++                '，4G ' + (r.lte_free === true ? '已解锁' : '未确认') +
++                (r.boot_hook_saved === true ? '。开机锁已取消，请核对当前驻留。' :
++                 '。未确认取消开机锁，旧策略可能在绑定卡重启时生效。');
++        }
 +        ui.addNotification(null, E('p', msg + (ok ? '' : ' [' + (r.lock_status || 'unknown') + ']')), ok ? 'success' : 'error');
 +    },
 +
@@ -1163,7 +1645,7 @@ index dea8f28..bba16d1 100644
  		var self = this;
  		var container = E('fieldset', { 'class': 'cbi-section' });
  		var legend = E('legend', {}, _('Neighbor Cell / Lock Cell'));
-@@ -776,7 +791,8 @@ return view.extend({
+@@ -776,7 +799,8 @@ return view.extend({
  			'class': 'cbi-input-select',
  			'id': 'scs_select_' + modem.id
  		});
@@ -1173,7 +1655,11 @@ index dea8f28..bba16d1 100644
  		scsSelect.appendChild(E('option', { 'value': '1' }, '30KHZ'));
  		scsField.appendChild(scsSelect);
  		scsRow.appendChild(scsField);
-@@ -809,8 +825,9 @@ return view.extend({
+@@ -806,11 +830,13 @@ return view.extend({
+ 			'style': 'margin-right: 10px;',
+ 			'click': function() {
+ 				// Unlock cell
++                if (!window.confirm('先取消当前卡或旧版未绑定的开机锁，再解除 5G 和 4G 锁定。即使回读失败，已取消的开机锁也不会自动恢复。继续吗？')) return;
  				var btn = this;
  				btn.disabled = true;
  				btn.textContent = _('Unlocking...');
@@ -1184,7 +1670,7 @@ index dea8f28..bba16d1 100644
  					rat: '0',
  					pci: '',
  					arfcn: '',
-@@ -818,17 +835,12 @@ return view.extend({
+@@ -818,17 +844,12 @@ return view.extend({
  					scs: '',
  					en_boot_hook: '0'
  				}).then(function(result) {
@@ -1206,7 +1692,7 @@ index dea8f28..bba16d1 100644
  					ui.addNotification(null, E('p', _('Error: %s').format(e.message)), 'error');
  					btn.disabled = false;
  					btn.textContent = _('Unlock Cell');
-@@ -841,7 +853,8 @@ return view.extend({
+@@ -841,7 +862,8 @@ return view.extend({
  			'id': 'submit_lockcell_' + modem.id,
  			'click': function() {
  				var config = {
@@ -1216,7 +1702,7 @@ index dea8f28..bba16d1 100644
  					pci: pciInput.value.trim(),
  					arfcn: arfcnInput.value.trim(),
  					band: bandInput.value.trim(),
-@@ -854,8 +867,8 @@ return view.extend({
+@@ -854,8 +876,8 @@ return view.extend({
  					return;
  				}
  
@@ -1227,7 +1713,7 @@ index dea8f28..bba16d1 100644
  					return;
  				}
  
-@@ -863,16 +876,12 @@ return view.extend({
+@@ -863,16 +885,12 @@ return view.extend({
  				submitButton.textContent = _('Applying...');
  
  				qmodem.setNeighborCell(modem.id, config).then(function(result) {
@@ -1248,7 +1734,7 @@ index dea8f28..bba16d1 100644
  					ui.addNotification(null, E('p', _('Error: %s').format(e.message)), 'error');
  					submitButton.disabled = false;
  					submitButton.textContent = _('Apply');
-@@ -903,10 +912,11 @@ return view.extend({
+@@ -903,10 +921,11 @@ return view.extend({
  		return container;
  	},
  
@@ -1262,7 +1748,7 @@ index dea8f28..bba16d1 100644
  			if (!result) {
  				dom.content(neighborList, E('div', { 'class': 'alert-message warning' },
  					_('No result returned from neighbor cell scan')));
-@@ -915,7 +925,10 @@ return view.extend({
+@@ -915,7 +934,10 @@ return view.extend({
  				return;
  			}
  			result = result.neighborcell;
@@ -1274,7 +1760,7 @@ index dea8f28..bba16d1 100644
  			var lteCells = result.LTE || [];
  			var lockcellStatus = result.lockcell_status || {};
  			var bootHookStatus = result.lockcell_boot_hook || {};
-@@ -926,7 +939,7 @@ return view.extend({
+@@ -926,7 +948,7 @@ return view.extend({
  				self.updateLockCellStatus(modem, statusContent, lockcellStatus, bootHookStatus);
  			}
  
@@ -1283,7 +1769,7 @@ index dea8f28..bba16d1 100644
  				dom.content(neighborList, E('div', { 'class': 'alert-message info' },
  					_('No neighbor cells found. Make sure the modem has network signal.')));
  				scanButton.disabled = false;
-@@ -986,9 +999,26 @@ return view.extend({
+@@ -986,9 +1008,26 @@ return view.extend({
  				container.appendChild(nrSection);
  			}
  
@@ -1310,7 +1796,7 @@ index dea8f28..bba16d1 100644
  
  		}).catch(function(e) {
  			console.error('getNeighborCell error:', e);
-@@ -1002,10 +1032,12 @@ return view.extend({
+@@ -1002,10 +1041,12 @@ return view.extend({
  	createNeighborCellRow: function(modem, ratType, cellInfo, ratValue) {
  		var self = this;
  		
@@ -1324,7 +1810,7 @@ index dea8f28..bba16d1 100644
  		var ratBadge = E('span', { 
  			'class': 'label',
  			'style': 'padding: 2px 8px; border-radius: 3px; font-weight: bold; ' + 
-@@ -1017,11 +1049,11 @@ return view.extend({
+@@ -1017,11 +1058,11 @@ return view.extend({
  		// Cell info column
  		var infoCell = E('td', { 'class': 'td cbi-section-table-cell' });
  		var infoParts = [];
@@ -1338,7 +1824,7 @@ index dea8f28..bba16d1 100644
  				]));
  			}
  		}
-@@ -1044,14 +1076,17 @@ return view.extend({
+@@ -1044,14 +1085,17 @@ return view.extend({
  
  				var inputs = self.neighborCellInputs[modem.id];
  				inputs.rat.value = ratValue.toString();

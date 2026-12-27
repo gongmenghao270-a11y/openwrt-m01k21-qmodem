@@ -47,7 +47,16 @@ with tempfile.TemporaryDirectory() as tmp:
         assert (root/f).read_bytes()==(overlay/f).read_bytes(),f
     for f,marker in scripts.items():
         assert marker in (root/f).read_text(),f
-    assert 'boot_hook_saved' in (root/js).read_text()
+    rc2 = {
+        'usr/share/qmodem/modem_dial.sh': ['m01_cpin_is', 'm01_prepare_log', 'm01_sync_dns', 'network.pending', 'm01_ifup'],
+        'usr/sbin/qmodem-settings': ['wait_for_cell', 'direct-degraded'],
+        'usr/share/qmodem/vendor/quectel.sh': ['nr_free', 'lte_free'],
+        js: ['boot_hook_saved', 'cancel_failed', 'nr_free', 'lte_free'],
+    }
+    for name, markers in rc2.items():
+        data = (root/name).read_text()
+        for marker in markers:
+            assert marker in data, (name, marker)
     print('Image SHA256:',sha256(b).hexdigest())
     print('Image bytes:',len(b),'Partition margin:',15936*1024-len(b))
     print('=== Script SHA256 ===')
