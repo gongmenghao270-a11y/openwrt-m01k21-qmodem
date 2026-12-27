@@ -29,8 +29,11 @@ get_uptime_sec() {
 }
 
 update_cellular_leds() {
-    [ -d /tmp/qscan.lock.d ] && return
-    [ -f /tmp/qscan.lock ] && return
+    for running in /tmp/m01-scan-*.running; do
+        [ -f "$running" ] || continue
+        age=$(($(date +%s) - $(stat -c %Y "$running" 2>/dev/null || echo 0)))
+        [ "$age" -lt 100 ] && [ "$age" -ge 0 ] && return
+    done
     local sec json mode rsrp now
     sec="$(uci show qmodem 2>/dev/null | sed -n 's/^qmodem\.\([^.=]*\)=modem-device$/\1/p' | head -n 1)"
     [ -n "$sec" ] || sec="2_1"
@@ -40,11 +43,13 @@ update_cellular_leds() {
     rsrp="$(echo "$json" | awk '/"key": "RSRP"/{getline; gsub(/[^0-9-]/, ""); print; exit}')"
     now="$(get_uptime_sec)"
 
-    if [ -n "$rsrp" ]; then
+    if [ "$rsrp" -ge -160 ] 2>/dev/null && [ "$rsrp" -lt 0 ]; then
         LAST_RSRP="$rsrp"
         LAST_RSRP_UP="$now"
     elif [ -n "$LAST_RSRP" ] && [ $((now - LAST_RSRP_UP)) -le 60 ]; then
         rsrp="$LAST_RSRP"
+    else
+        rsrp=""
     fi
 
     local b5=0 a5=0 b4=0 a4=0
@@ -52,14 +57,14 @@ update_cellular_leds() {
         *5G*|*NR*|*EN-DC*|*ENDC*)
             if [ -n "$rsrp" ] && [ "$rsrp" -ge -100 ] 2>/dev/null; then
                 b5=1
-            else
+            elif [ -n "$rsrp" ]; then
                 a5=1
             fi
             ;;
         *LTE*|*4G*)
             if [ -n "$rsrp" ] && [ "$rsrp" -ge -100 ] 2>/dev/null; then
                 b4=1
-            else
+            elif [ -n "$rsrp" ]; then
                 a4=1
             fi
             ;;
@@ -80,8 +85,13 @@ update_top_led() {
         return
     fi
 
-    if ! ip -4 addr show dev wwan0_1 2>/dev/null | grep -q "inet " && \
-       ! ip -6 addr show dev wwan0_1 scope global 2>/dev/null | grep -q "inet6 " && \
+    local sec net
+    sec=$(uci -q show qmodem | sed -n 's/^qmodem\.\([^.=]*\)=modem-device$/\1/p' | head -n1)
+    net=$(uci -q get "qmodem.$sec.network" | awk '{print $1}')
+    [ -d "/sys/class/net/$net" ] && [ -n "$net" ] || net=wwan0_1
+    if [ "$net" = wwan0 ] && [ -d /sys/class/net/wwan0_1 ]; then net=wwan0_1; fi
+    if ! ip -4 addr show dev "$net" 2>/dev/null | grep -q "inet " && \
+       ! ip -6 addr show dev "$net" scope global 2>/dev/null | grep -q "inet6 " && \
        ! ip -4 addr show dev wan 2>/dev/null | grep -q "inet "; then
         FAIL_COUNT=0
         set_led "$TOP_B" 1

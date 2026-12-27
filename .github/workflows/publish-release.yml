@@ -7,7 +7,7 @@ on:
         description: 'Workflow Run ID to publish'
         required: true
       tag:
-        description: 'Release tag name (e.g. v1.0.6)'
+        description: 'Release tag name (e.g. v1.0.7)'
         required: true
       title:
         description: 'Release title'
@@ -20,35 +20,35 @@ jobs:
       contents: write
       actions: read
 
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RUN_ID: ${{ inputs.run_id }}
+      TAG: ${{ inputs.tag }}
+      TITLE: ${{ inputs.title }}
     steps:
-      - name: Download artifact from Run ${{ inputs.run_id }}
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Verify source run and download artifact
         run: |
-          mkdir -p dist
-          gh run download "${{ inputs.run_id }}" --repo "${{ github.repository }}" --dir dist
-          find dist -type f -exec ls -lh {} \;
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]]
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.-]+)?$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" > run.json
+          jq -e --arg repo "$GITHUB_REPOSITORY" --arg rev "$GITHUB_SHA" '
+            .path == ".github/workflows/build-m01k21.yml" and .event == "workflow_dispatch" and
+            .head_repository.full_name == $repo and .head_sha == $rev and .conclusion == "success"' run.json
+          gh run download "$RUN_ID" -R "$GITHUB_REPOSITORY" -D dist -n M01K21-ImmortalWrt-QModem-openwrt-24.10
 
-      - name: Verify artifacts and create GitHub Release ${{ inputs.tag }}
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Verify build manifest and publish manually
+        working-directory: dist
         run: |
-          BIN=$(find dist -name "*mesh_mk01k21*sysupgrade.bin" | head -n 1)
-          SUM=$(find dist -name "SHA256SUMS.txt" | head -n 1)
-          MAN=$(find dist -name "BUILD_MANIFEST.txt" | head -n 1)
-          test -n "${BIN}" || { echo "ERROR: sysupgrade.bin not found"; exit 1; }
-          test -n "${SUM}" || { echo "ERROR: SHA256SUMS.txt not found"; exit 1; }
-          SHA=$(sha256sum "${BIN}" | awk '{print $1}')
-          grep -q "${SHA}" "${SUM}" || { echo "ERROR: SHA256 mismatch between bin and SHA256SUMS.txt"; exit 1; }
-          cat <<EOF > notes.md
-          适用于 **MESH+ M01K21（MT7621A + 16MB SPI NOR `gd25q128` + MT7915D + Quectel RM500Q-GL）** 的 ImmortalWrt 24.10 + QModem 固件构建。
-
-          ### 校验与追溯
-          - `SHA256`: `${SHA}`
-          - 随附 `SHA256SUMS.txt` 与 `BUILD_MANIFEST.txt`（记录本次构建的上游提交与完整软件包清单）
-          EOF
-          gh release create "${{ inputs.tag }}" "${BIN}" "${SUM}" ${MAN:+"${MAN}"} \
-            --repo "${{ github.repository }}" \
-            --title "${{ inputs.title }}" \
-            --notes-file notes.md \
-            --latest
+          shopt -s nullglob
+          images=(*mesh_mk01k21*sysupgrade.bin)
+          test "${#images[@]}" -eq 1
+          bin="${images[0]}"
+          sha=$(sha256sum "$bin" | cut -d' ' -f1)
+          grep -Fx "$sha  $bin" SHA256SUMS.txt
+          grep -Fx "Repo Commit: $GITHUB_SHA" BUILD_MANIFEST.txt
+          grep -Fx "Build Run: $RUN_ID" BUILD_MANIFEST.txt
+          grep -Fx "Image SHA256: $sha" BUILD_MANIFEST.txt
+          gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$TAG" | jq -e --arg tag "refs/tags/$TAG" 'all(.[]; .ref != $tag)'
+          printf 'MESH+ M01K21 (MT7621A, 16 MiB NOR, RM500Q-GL)\n\nSHA-256 %s\n\nRun %s / %s\n' "$sha" "$RUN_ID" "$GITHUB_SHA" > notes.md
+          gh release create "$TAG" "$bin" SHA256SUMS.txt BUILD_MANIFEST.txt -R "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --title "$TITLE" --notes-file notes.md

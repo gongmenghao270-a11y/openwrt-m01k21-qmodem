@@ -1,0 +1,236 @@
+#!/bin/sh
+# RM500Q-GL, Qualcomm QNWLOCK. All transactions are serialized with reset/scan.
+# Callers provide m01_tx (raw response, transport errors fail) and m01_renew.
+m01_ok() {
+    printf '%s\n' "$1" | awk '
+    { sub(/\r$/, ""); sub(/^[ \t]+/, ""); sub(/[ \t]+$/, "") }
+    !NF { next }
+    toupper($0) ~ /(ERROR|NO CARRIER|TIMEOUT|TIMED OUT|BUSY|FAILED|POWERED DOWN)/ { bad=1 }
+    $0=="OK" { ok++; next }
+    ok && !/^\+(C5GREG|CEREG|CREG|CGREG|CGEV|QIND|QNETDEVSTATUS|QCSQ|CSQ|QNWINFO):/ { bad=1 }
+    END { exit (bad || ok!=1) }'
+}
+m01_response_status() { if m01_ok "$1"; then echo ok; else echo unknown; fi; }
+
+# One canonical target or "free". No substring matches and no implicit PCI zero.
+m01_parse() {
+    m01_ok "$1" || return 1
+    printf '%s\n' "$1" | awk -v d="$2" '
+    { gsub(/[\r \t]/,"") }
+    !NF || $0=="OK" || /^\+(C5GREG|CEREG|CREG|CGREG|CGEV|QIND|QNETDEVSTATUS|QCSQ|CSQ|QNWINFO):/ { next }
+    $0=="AT+QNWLOCK=\"" d "\"" { next }
+    {
+        prefix="+QNWLOCK:\"" d "\","
+        if (index($0,prefix)!=1 || ++n>1) { bad=1; next }
+        v=substr($0,length(prefix)+1)
+        if (v=="0") { out="free"; next }
+        k=split(v,x,",")
+        for(i=1;i<=k;i++) if(x[i]!~/^(0|[1-9][0-9]*)$/) bad=1
+        if(d=="common/5g" && k==4 && x[1]+0<=1007 && x[2]+0>0 && x[2]+0<=3279165 &&
+           x[3]~/^(15|30|60|120|240)$/ && x[4]+0>=1 && x[4]+0<=1024) out=v
+        else if(d=="common/4g" && k==3 && x[1]=="1" && x[2]+0>0 && x[2]+0<=262143 && x[3]+0<=503) out=v
+        else bad=1
+    }
+    END {
+        if (!n && d=="common/5g") out="free"
+        if (bad || out=="") exit 1
+        print out
+    }'
+}
+m01_query() {
+    local raw
+    raw=$(m01_tx "AT+QNWLOCK=\"$1\"") && m01_parse "$raw" "$1"
+}
+m01_sim() {
+    local raw id
+    raw=$(m01_tx AT+QCCID) && m01_ok "$raw" || return 1
+    id=$(printf '%s\n' "$raw" | tr -d '\r' | sed -nE 's/^[[:space:]]*\+QCCID:[[:space:]]*"?([0-9]{18,22})[Ff]?"?[[:space:]]*$/\1/p')
+    case "$id" in ''|*[!0-9]*) return 1;; esac
+    id=$(printf '%s' "$id" | sha256sum | awk '{print $1}')
+    [ "${#id}" = 64 ] && printf '%s\n' "$id"
+}
+m01_token() {
+    local path real bus dev port
+    [ "$(uci -q get "qmodem.$1.name" | tr A-Z a-z)" = rm500q-gl ] || return 1
+    path=$(uci -q get "qmodem.$1.path") || return 1
+    real=$(readlink -f "$path") || return 1
+    case "$real" in /sys/devices/*) ;; *) return 1;; esac
+    port=$(readlink -f "/sys/class/tty/${at_port##*/}/device") || return 1
+    case "$port" in "$real"/*) ;; *) return 1;; esac
+    bus=$(cat "$real/busnum") && dev=$(cat "$real/devnum") || return 1
+    case "$bus:$dev" in :*|*:|*[!0-9:]*) return 1;; esac
+    printf '%s:%s:%s\n' "$real" "$bus" "$dev"
+}
+m01_current() { [ "$(m01_token "$section")" = "$token" ] && m01_renew; }
+m01_set_verify() {
+    local domain="$1" value="$2" raw expected="$2" rb
+    [ "$value" != 0 ] || expected=free
+    m01_current || return 1
+    raw=$(m01_tx "AT+QNWLOCK=\"$domain\",$value") && m01_ok "$raw" || return 1
+    sleep "${3:-1}"
+    m01_current && rb=$(m01_query "$domain") && [ "$rb" = "$expected" ]
+}
+
+# A new enumeration gets one decision, even after settings reload or SMS updates.
+m01_policy() {
+    local section="$1" enabled
+    enabled=$(uci -q get "qmodem.$section.lockcell_boot_hook_enabled")
+    case "$enabled" in
+        1|on|yes|true|enabled) echo replay;;
+        ''|0|off|no|false|disabled)
+            [ "$(uci -q get qmodem.main.m01k21_auto_clear_5g_lock || echo 1)" = 1 ] || return 1
+            echo check;;
+        *) return 1;;
+    esac
+}
+m01_custom() {
+    { uci -q get "qmodem.$1.post_init_at_cmds"; uci -q get "qmodem.$1.pre_dial_at_cmds"; } | grep -qi QNWLOCK
+}
+m01_boot_locked() {
+    local section="$1" token stamp policy cmd domain value bound sim delay current
+    flock -n 5 || return 1
+    token=$(m01_token "$section") || return 1
+    stamp="/var/run/qmodem/m01-$section"
+    if [ "$(cat "$stamp.attempt" 2>/dev/null)" = "$token" ]; then
+        [ "$(cat "$stamp.ok" 2>/dev/null)" = "$token" ]
+        return $?
+    fi
+    policy=$(m01_policy "$section") || policy=skip
+    if m01_custom "$section" || [ "$policy" = skip ]; then
+        printf '%s\n' "$token" > "$stamp.ok" && printf '%s\n' "$token" > "$stamp.attempt"
+        return $?
+    fi
+    printf '%s\n' "$token" > "$stamp.attempt" || return 1
+    if [ "$policy" = replay ]; then
+        cmd=$(uci -q get "qmodem.$section.lockcell_boot_hook_at_cmds") || return 1
+        bound=$(uci -q get "qmodem.$section.lockcell_boot_hook_sim_id") || return 1
+        case "$cmd" in
+            'AT+QNWLOCK="common/5g",'*) domain=common/5g;;
+            'AT+QNWLOCK="common/4g",'*) domain=common/4g;;
+            *) return 1;;
+        esac
+        value=${cmd#*,}
+        case "$value" in ''|0|*[!0-9,]*) return 1;; esac
+        [ "$(m01_parse "$(printf '+QNWLOCK: "%s",%s\nOK' "$domain" "$value")" "$domain")" = "$value" ] || return 1
+        delay=$(uci -q get "qmodem.$section.lockcell_boot_hook_delay")
+        case "$delay" in ''|*[!0-9]*|????*) delay=15;; esac
+        [ "$delay" -le 60 ] || delay=60
+        sleep "$delay"
+        m01_current || return 1
+        sim=$(m01_sim) || { sleep 2; m01_current && sim=$(m01_sim) || return 1; }
+        [ "$sim" = "$bound" ] && [ "$(m01_policy "$section")" = replay ] &&
+          [ "$(uci -q get "qmodem.$section.lockcell_boot_hook_at_cmds")" = "$cmd" ] &&
+          [ "$(uci -q get "qmodem.$section.lockcell_boot_hook_sim_id")" = "$sim" ] || return 1
+        m01_custom "$section" && return 1
+        current=$(m01_query "$domain") || return 1
+        [ "$current" = "$value" ] || m01_set_verify "$domain" "$value" || return 1
+    else
+        m01_current || return 1
+        current=$(m01_query common/5g) || { sleep 3; m01_current && current=$(m01_query common/5g) || return 1; }
+        if [ "$current" != free ]; then
+            [ "$(m01_policy "$section")" = check ] || return 1
+            m01_custom "$section" && return 1
+            m01_set_verify common/5g 0 3 || return 1
+        fi
+    fi
+    printf '%s\n' "$token" > "$stamp.ok"
+}
+m01_boot() {
+    mkdir -p /var/lock /var/run/qmodem || return 1
+    m01_boot_locked "$1" 5>/var/lock/m01-cell.lock || {
+        logger -t m01-cell "Boot policy not verified for $1; check SIM, port and readback"
+        return 1
+    }
+}
+
+m01_cell_config() (
+    local section="$1" cmd="$2" sim="$3" key tmp
+    [ -n "$section" ] || exit 1
+    umask 077
+    exec 8>/var/lock/qmodem-config.lock
+    flock -n 8 || exit 1
+    local pending
+    pending=$(uci -q changes qmodem) || exit 1
+    [ -z "$pending" ] || exit 1
+    tmp=$(mktemp -d /tmp/m01-cell.XXXXXX) || exit 1
+    trap 'rm -f "$tmp/qmodem"; rmdir "$tmp" 2>/dev/null || :' EXIT
+    cell_uci(){ uci -q -t "$tmp" "$@"; }
+    [ "$(cell_uci get "qmodem.$section")" = modem-device ] || exit 1
+    for key in enabled delay at_cmds sim_id; do
+        key="qmodem.$section.lockcell_boot_hook_$key"
+        if cell_uci get "$key" >/dev/null; then cell_uci delete "$key" || exit 1; fi
+    done
+    if [ -n "$cmd" ]; then
+        [ -n "$sim" ] || exit 1
+        cell_uci set "qmodem.$section.lockcell_boot_hook_sim_id=$sim" &&
+        cell_uci set "qmodem.$section.lockcell_boot_hook_delay=15" &&
+        cell_uci add_list "qmodem.$section.lockcell_boot_hook_at_cmds=$cmd" &&
+        cell_uci set "qmodem.$section.lockcell_boot_hook_enabled=1" || exit 1
+    fi
+    cell_uci commit qmodem || exit 1
+    if [ -n "$cmd" ]; then
+        [ "$(uci -q get "qmodem.$section.lockcell_boot_hook_enabled")" = 1 ] &&
+        [ "$(uci -q get "qmodem.$section.lockcell_boot_hook_at_cmds")" = "$cmd" ] &&
+        [ "$(uci -q get "qmodem.$section.lockcell_boot_hook_sim_id")" = "$sim" ] || exit 1
+    else
+        for key in enabled delay at_cmds sim_id; do
+            if uci -q get "qmodem.$section.lockcell_boot_hook_$key" >/dev/null; then exit 1; fi
+        done
+    fi
+    exit 0
+)
+
+# request action and fields are decoded by set_neighborcell. Guard FD 5 is shared
+# with startup so an outstanding boot action cannot supersede a manual operation.
+m01_manual() {
+    local section="$config_section" domain value cmd="" sim="" token stamp ok4=0 ok5=0
+    lock_status=busy
+    flock -n 5 || return 1
+    lock_status=identity_unknown
+    token=$(m01_token "$section") || return 1
+    stamp="/var/run/qmodem/m01-$section"
+    lock_status=invalid
+    case "$action" in
+        unlock) [ -z "$pci$arfcn" ] || return 1;;
+        lock)
+            case "$rat" in
+                1)
+                    case "$scs" in 0|1|2|3|4) ;; *) return 1;; esac
+                    domain=common/5g
+                    value="$pci,$arfcn,$((15 << scs)),$band";;
+                0) domain=common/4g; value="1,$arfcn,$pci";;
+                *) return 1;;
+            esac
+            case "$value" in ''|*[!0-9,]*) return 1;; esac
+            [ "$(m01_parse "$(printf '+QNWLOCK: "%s",%s\nOK' "$domain" "$value")" "$domain")" = "$value" ] || return 1
+            case "$en_boot_hook" in
+                1)
+                    lock_status=identity_unknown
+                    sim=$(m01_sim) || return 1
+                    cmd="AT+QNWLOCK=\"$domain\",$value";;
+                0) ;;
+                *) return 1;;
+            esac;;
+        *) return 1;;
+    esac
+    lock_status=state_failed
+    rm -f "$stamp.ok" || return 1
+    printf '%s\n' "$token" > "$stamp.attempt" || return 1
+    lock_status=unverified
+    if [ "$action" = unlock ]; then
+        m01_set_verify common/5g 0 && ok5=1
+        m01_set_verify common/4g 0 && ok4=1
+        [ "$ok5" = 1 ] || { lock_status=nr_unverified; return 1; }
+        [ "$ok4" = 1 ] || { lock_status=lte_unverified; return 1; }
+    else
+        m01_set_verify "$domain" "$value" || return 1
+    fi
+    verified=1
+    lock_status=save_failed
+    m01_current || return 1
+    [ -z "$cmd" ] || [ "$(m01_sim)" = "$sim" ] || return 1
+    m01_cell_config "$section" "$cmd" "$sim" || return 1
+    saved=1
+    printf '%s\n' "$token" > "$stamp.ok" || { lock_status=state_failed; return 1; }
+    lock_status=ok
+}

@@ -16,7 +16,7 @@ jobs:
   build:
     runs-on: ubuntu-22.04
     permissions:
-      contents: write
+      contents: read
 
     steps:
       - name: Checkout this repo
@@ -37,18 +37,30 @@ jobs:
             libncursesw5-dev libreadline-dev libssl-dev libtool lrzsz mkisofs msmtp nano ninja-build \
             p7zip p7zip-full patch pkgconf python3 python3-pyelftools python3-setuptools qemu-utils \
             rsync scons squashfs-tools subversion swig texinfo uglifyjs upx-ucl unzip vim wget \
-            xmlto xxd zlib1g-dev
+            xmlto xxd zlib1g-dev busybox-static jq
 
       - name: Clone ImmortalWrt (${{ inputs.branch || 'openwrt-24.10' }})
         run: |
           BRANCH="${{ inputs.branch || 'openwrt-24.10' }}"
-          git clone --depth 1 -b "${BRANCH}" https://github.com/immortalwrt/immortalwrt.git openwrt
+          if [ "$BRANCH" = openwrt-24.10 ]; then
+            git init openwrt
+            git -C openwrt remote add origin https://github.com/immortalwrt/immortalwrt.git
+            git -C openwrt fetch --depth 1 origin 24a662bd8309844ccf51aba419de4978f4de3876
+            git -C openwrt checkout --detach FETCH_HEAD
+            cp config/feeds-24.10.conf openwrt/feeds.conf.default
+          else
+            git clone --depth 1 -b "$BRANCH" https://github.com/immortalwrt/immortalwrt.git openwrt
+            grep 'src-git qmodem ' config/feeds-24.10.conf >> openwrt/feeds.conf.default
+          fi
 
       - name: Add FUjr/QModem feed and update feeds
         working-directory: openwrt
         run: |
-          echo "src-git qmodem https://github.com/FUjr/QModem.git;main" >> feeds.conf.default
           ./scripts/feeds update -a
+          while read -r kind feed src; do
+            [[ "$kind" = src-git && "$src" = *^* ]] || continue
+            test "$(git -C "feeds/$feed" rev-parse HEAD)" = "${src##*^}"
+          done < feeds.conf.default
           ./scripts/feeds install -a
           ./scripts/feeds install -a -f -p qmodem
 
@@ -56,6 +68,11 @@ jobs:
         run: |
           chmod +x patches/inject-m01k21.sh
           ./patches/inject-m01k21.sh openwrt
+
+      - name: Offline modem and UI regression
+        run: |
+          node --version
+          python3 tests/regression.py openwrt/feeds/qmodem
 
       - name: Configure build (.config)
         working-directory: openwrt
@@ -78,7 +95,10 @@ jobs:
       - name: Verify 16MB SPI NOR image size & collect artifacts
         run: |
           mkdir -p output
-          BIN=$(find openwrt/bin/targets/ramips/mt7621 -name "*mesh_mk01k21*sysupgrade.bin" | head -n 1)
+          shopt -s nullglob
+          images=(openwrt/bin/targets/ramips/mt7621/*mesh_mk01k21*sysupgrade.bin)
+          test "${#images[@]}" -eq 1
+          BIN="${images[0]}"
           test -n "${BIN}" || { echo "ERROR: sysupgrade.bin not found!"; exit 1; }
           SIZE=$(stat -c%s "${BIN}")
           MAX=$((15936 * 1024))
@@ -94,10 +114,11 @@ jobs:
             for d in openwrt/feeds/*; do
               [ -d "$d/.git" ] && echo "Feed $(basename "$d"): $(git -C "$d" rev-parse HEAD 2>/dev/null)"
             done
-            echo "=== Manifest Packages ==="
-            MANIFEST=$(find openwrt/bin/targets/ramips/mt7621 -name "*.manifest" | head -n 1)
-            [ -n "${MANIFEST}" ] && cat "${MANIFEST}"
+            echo "Build Run: $GITHUB_RUN_ID"
+            echo "Commit Ref: $GITHUB_REF"
+            python3 tests/image.py "$BIN"
           } > output/BUILD_MANIFEST.txt
+          grep -F "Image SHA256: $(sha256sum "$BIN" | cut -d' ' -f1)" output/BUILD_MANIFEST.txt
           ls -lh output/
 
       - name: Upload firmware artifact

@@ -2,7 +2,9 @@
 
 [![Build M01K21 ImmortalWrt + QModem](https://github.com/gongmenghao270-a11y/openwrt-m01k21-qmodem/actions/workflows/build-m01k21.yml/badge.svg)](https://github.com/gongmenghao270-a11y/openwrt-m01k21-qmodem/actions/workflows/build-m01k21.yml)
 
-专为 **MESH+ M01K21（Alwaylink MK01K21 / 鸿启富方案 MT7621 版）5G CPE** 打造的 **ImmortalWrt 24.10（Linux 6.6）+ 全中文 QModem** 完整适配补丁与 GitHub Actions 云编译仓库。经实机刷机与稳定运行验证，开箱即用。
+专为 **MESH+ M01K21（Alwaylink MK01K21 / 鸿启富方案 MT7621 版）5G CPE** 打造的 **ImmortalWrt 24.10（Linux 6.6）+ 全中文 QModem** 完整适配补丁与 GitHub Actions 云编译仓库。
+
+> **v1.0.7 RC1 候选版** 见 [修复与验收方案](docs/v1.0.7.md)。基于 Run #14。锁定、PIN、网络切换等改动须重新实机验收。旧开机锁需按当前 SIM 重新确认，自动 PIN 需配置匹配的 ICCID。
 
 > **重要硬件核对提醒**：市面上同模具 5G CPE 存在 MediaTek（MT7621）与 Qualcomm（IPQ）等不同硬件方案。**本仓库仅适用于下方实测规格的 MT7621 + 16MB SPI NOR 机型，切勿盲刷其他硬件方案！**
 
@@ -24,10 +26,10 @@
 
 ## 二、核心特性与实机优化
 
-1. **新内核与活跃软件源**：基于 ImmortalWrt `openwrt-24.10`（Linux 6.6），原生使用 `luci-ssl-openssl`，默认同时开启 **HTTP（80）与 HTTPS（443）** 双访问，`opkg` 在线软件源长期可用。
+1. **新内核与活跃软件源**：基于 ImmortalWrt `openwrt-24.10`（Linux 6.6），原生使用 `luci-ssl-openssl`，默认同时开启 **HTTP（80）与 HTTPS（443）** 双访问，`opkg` 在线软件包需核对对应系统与内核 ABI。
 2. **全中文 QModem（`FUjr/QModem`）**：
    - 集成新版纯 JS 前端 `luci-app-qmodem-next` + `quectel_cm_5G`，补全中文菜单栏翻译；
-   - **修复移远 RM500Q-GL 5G 邻区扫描与锁小区**：新增 `/usr/bin/m01k21-scan-5g`（按 `valid_at_ports` 动态反选同模组空闲副 AT 口执行 `AT+QSCAN=2,1` 并缓存至 `/tmp/neighborcell_nr`，覆盖 `ttyUSB2/3/4` 跳号组合，无空闲副口安全报忙不抢主口）；锁小区增加回读校验与白名单 `OK` 判断，并支持在未启用开机锁小区且无自定义锁命令时，每次真实 USB 枚举开机自动检测并清除 RM500Q-GL 残留 5G 锁（可通过 `uci set qmodem.main.m01k21_auto_clear_5g_lock=0` 关闭）；
+   - **修复移远 RM500Q-GL 5G 邻区扫描与锁小区**：新增 `/usr/bin/m01k21-scan-5g`（按 `valid_at_ports` 动态反选同模组空闲副 AT 口执行 `AT+QSCAN=2,1` ，按实例和 USB 枚举限时缓存，覆盖 `ttyUSB2/3/4` 跳号组合，无空闲副口安全报忙不抢主口）；锁小区增加回读校验与白名单 `OK` 判断，并支持在未启用开机锁小区且无自定义锁命令时，每次真实 USB 枚举开机自动检测并清除 RM500Q-GL 残留 5G 锁（可通过 `uci set qmodem.main.m01k21_auto_clear_5g_lock=0` 关闭）；
    - **修复 16MB SPI NOR（JFFS2）下 `qmodem-smsd` 短信服务崩溃与掉电丢信**：默认将短信 SQLite 数据库路径改为内存盘 `/tmp/qmodem/sms.sqlite3`，并默认关闭自动删除（`sms_auto_delete_from_sim=0`）保留 SIM 卡原件（请注意定期手动清理 SIM 卡短信避免满卡）；
    - **修复跨网 IPv6 回程与 QMAP 接收丢包**：`quectel-CM-M` 添加 IPv6 地址时带上 `noprefixroute` 消除 `wwan0_1` 与 `br-lan` `/64` 竞争路由；`qmi_wwan_q.c` 将接收上限（`≥1500`）与运营商通告发送 MTU 解耦，并先校验子包完整性边界再 `skip_pkt`。
 3. **保留原厂分区并自动读取原厂 MAC**：
@@ -41,7 +43,7 @@
      - **网口上方实体灯光键（`gpio-12`）**：按一下即可一键切换“自动三色状态 / 彻底熄灭（夜间模式）”；
      - **4G / 5G 指示灯**：按当前真实驻留制式点亮对应灯（信号 `RSRP ≥ -100 dBm` 蓝灯常亮，弱信号橙灯常亮）；
      - **Wi-Fi 指示灯**：`link` 常亮，不随数据流量闪烁。
-6. **16MB 精简精选插件组合**（实测镜像 `13.06 MiB`，刷完 `/overlay` 仍余约 `2.2 MiB`）：
+6. **16MB 精简精选插件组合**（镜像尺寸见当次 BUILD_MANIFEST.txt，实际 overlay 余量需在首启后检查）：
    - 流量统计（`luci-app-nlbwmon`，已内置 `net.core.rmem_max=2097152` 与 `netlink_buffer_size=2097152` 2 MiB 对齐，数据存内存盘重启清空）
    - 动态域名 DDNS（含阿里云 / Cloudflare 脚本）
    - 计划重启（`luci-app-autoreboot`）
@@ -109,7 +111,7 @@ dmesg | grep -iE "spi|nor|nand|gd25|mt7621|mt7915|Creating .* MTD"
 3. 浏览器打开 `http://192.168.1.1/index.html`，点击 **恢复**，上传本仓库的 `immortalwrt-ramips-mt7621-mesh_mk01k21-squashfs-sysupgrade.bin`，确认后等待 2～3 分钟自动重启（切勿断电）。
 4. 将电脑网卡改回自动获取 IP（DHCP），访问 `http://192.168.1.1/`（`root` 初始空密码，默认 Wi-Fi `ImmortalWrt` 无密码），及时设置后台密码与双频 Wi-Fi。
 
-> **已是 ROOter / 旧版 OpenWrt 用户**：无需重复步骤 1～4，直接在后台 **系统 → 备份与升级** 上传本仓库 `sysupgrade.bin`（**务必取消勾选“保留当前配置”**）即可无缝升级。若此前刷 ROOter 曾覆盖末尾 `ledeinfo` 分区，刷完本固件后可将备份的 `ledeinfo` 写回 `/dev/mtd7` 以恢复硬件级原厂 MAC。
+> **已是 ROOter / 旧版 OpenWrt 用户**：无需重复步骤 1～4，直接在后台 **系统 → 备份与升级** 上传本仓库 `sysupgrade.bin`（**务必取消勾选“保留当前配置”**）即可无缝升级。若此前刷 ROOter 曾覆盖末尾 `ledeinfo` 分区，刷完本固件后可在核实分区名、大小和本机备份后恢复 `ledeinfo` 分区 以恢复硬件级原厂 MAC。
 
 ### 常用维护命令（SSH / 网页终端 `ttyd`）
 - 硬件断电重启 5G 模组（校验同槽新枚举与 AT 响应，业务通常 50~65 秒恢复）：`m01k21-modem-reset`

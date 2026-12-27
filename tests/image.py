@@ -1,0 +1,60 @@
+"""Verify the actual sysupgrade image without executing its binaries."""
+from pathlib import Path
+from hashlib import sha256
+import json, re, struct, subprocess as sp, sys, tempfile, zlib
+
+repo = Path(__file__).resolve().parents[1]
+image = Path(sys.argv[1])
+b = image.read_bytes()
+assert 0 < len(b) <= 15936*1024
+assert b[:4] == bytes.fromhex('27051956')
+o = 64 + int.from_bytes(b[12:16],'big')
+assert zlib.crc32(b[:4]+bytes(4)+b[8:64]) == int.from_bytes(b[4:8],'big')
+assert zlib.crc32(b[64:o]) == int.from_bytes(b[24:28],'big')
+assert b[o:o+4] == b'hsqs'
+j = len(b)
+for _ in range(2):
+    magic, crc, flags, size = struct.unpack_from('>IIII',b,j-16)
+    assert magic == 0x46577830 and 24 < size < j
+    assert crc == (zlib.crc32(b[:j-16]) ^ 0xffffffff)
+    if flags:
+        meta = json.loads(b[j-size+8:j-16])
+        break
+    j -= size
+assert 'mesh,mk01k21' in meta.get('new_supported_devices',meta['supported_devices'])
+js = 'www/luci-static/resources/view/qmodem/config_advanced.js'
+overlay = repo/'files'
+files = [str(p.relative_to(overlay)) for p in overlay.rglob('*') if p.is_file()]
+scripts = {'usr/share/qmodem/modem_dial.sh':'pin_fail_guard_',
+           'usr/sbin/qmodem-settings':'m01_boot',
+           'usr/share/qmodem/vendor/quectel.sh':'m01_manual',
+           'usr/share/qmodem/modem_util.sh':'m01-cell.sh',
+           'usr/libexec/rpcd/qmodem':'m01_scan'}
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)/'root'
+    sp.run(['unsquashfs','-no-progress','-o',str(o),'-d',root,image,js,
+            'usr/lib/opkg/status',*files,*scripts],check=True,stdout=sys.stderr)
+    status = (root/'usr/lib/opkg/status').read_text()
+    installed = {}
+    for paragraph in status.strip().split('\n\n'):
+        fields = dict(re.findall(r'^([A-Za-z0-9-]+): (.*)$',paragraph,re.M))
+        if fields.get('Status','').endswith(' installed'):
+            assert fields['Package'] not in installed
+            installed[fields['Package']] = fields['Version']
+    for pkg in ['kernel','qmodem','qmodem-settings','qmodem-smsd','luci-app-qmodem-next','quectel-CM-5G-M']:
+        assert pkg in installed, pkg
+    for f in files:
+        assert (root/f).read_bytes()==(overlay/f).read_bytes(),f
+    for f,marker in scripts.items():
+        assert marker in (root/f).read_text(),f
+    assert 'boot_hook_saved' in (root/js).read_text()
+    print('Image SHA256:',sha256(b).hexdigest())
+    print('Image bytes:',len(b),'Partition margin:',15936*1024-len(b))
+    print('=== Script SHA256 ===')
+    for f in sorted([js,*files,*scripts]):
+        print(sha256((root/f).read_bytes()).hexdigest(), f)
+    print('=== Installed packages from SquashFS (%d) ===' % len(installed))
+    for k,v in sorted(installed.items()):
+        print('Package:',k)
+        print('Version:',v)
+        print()

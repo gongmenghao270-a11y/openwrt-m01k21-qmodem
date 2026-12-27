@@ -3,8 +3,18 @@
 # Dynamically selects a free secondary AT port from valid_at_ports (supports ttyUSB2/3/4 etc.)
 # Never falls back to the main at_port or any port currently held open by ubus-at-daemon
 
-SEC="$(uci show qmodem 2>/dev/null | sed -n 's/^qmodem\.\([^.=]*\)=modem-device$/\1/p' | head -n 1)"
-[ -n "$SEC" ] || SEC="2_1"
+
+umask 077
+. /usr/share/qmodem/m01-cell.sh
+case "$1" in
+    --start|--poll) SEC="$2"; mode="$1"; requested=;;
+    *) SEC="$(uci -q show qmodem | sed -n 's/^qmodem\.\([^.=]*\)=modem-device$/\1/p')"
+       requested="$1"; mode=cli;;
+esac
+case "$SEC" in ''|*[!a-zA-Z0-9_]*) exit 2;; esac
+[ "$(uci -q get "qmodem.$SEC")" = modem-device ] || exit 2
+cache="/tmp/m01-scan-$SEC"
+busy() { echo "Busy: no confirmed free secondary port or another operation in progress" >&2; exit 2; }
 
 MODEM_PATH="$(uci -q get "qmodem.${SEC}.path")"
 MODEM_PATH="${MODEM_PATH%/}"
@@ -30,7 +40,7 @@ is_held_by_daemon() {
 belongs_to_modem() {
     local cand="$1" base dev_real
     [ -c "$cand" ] || return 1
-    [ -n "$MODEM_REAL" ] || return 0
+    [ -n "$MODEM_REAL" ] || return 1
     base="$(basename "$cand")"
     dev_real="$(readlink -f "/sys/class/tty/${base}/device" 2>/dev/null)"
     case "$dev_real" in
@@ -50,52 +60,46 @@ is_safe_secondary_port() {
     return 0
 }
 
+
+at_port="$MAIN_PORT"
+token=$(m01_token "$SEC" 2>/dev/null) || busy
+if [ "$mode" = --poll ]; then
+    read -r epoch started < "$cache.epoch" || exit 2
+    now=$(cut -d. -f1 /proc/uptime)
+    [ "$epoch" = "$token" ] && [ $((now-started)) -le 120 ] || { echo expired; exit; }
+    cat "$cache.state" || exit 2
+    exit
+fi
+exec 5>/var/lock/m01-cell.lock
+flock -n 5 || busy
 PORT=""
-if [ -n "$1" ]; then
-    if is_safe_secondary_port "$1"; then
-        PORT="$1"
+for cand in $VALID_PORTS; do
+    [ -z "$requested" ] || [ "$cand" = "$requested" ] || continue
+    if is_safe_secondary_port "$cand"; then PORT="$cand"; break; fi
+done
+[ -n "$PORT" ] || busy
+publish() {
+    echo "$1" > "$cache.next" && mv -f "$cache.next" "$cache.state"
+}
+scan() {
+    trap 'rm -f "$cache.tmp" "$cache.running"' EXIT
+    trap 'publish failed; exit 1' INT TERM
+    echo "$$" > "$cache.running"
+    is_safe_secondary_port "$PORT" || { publish busy; return 2; }
+    if tom_modem -d "$PORT" -t 90 -o a -c 'AT+QSCAN=2,1' > "$cache.tmp" 2>/dev/null &&
+       grep -q '+QSCAN:.*NR5G' "$cache.tmp" &&
+       [ "$(m01_token "$SEC")" = "$token" ]; then
+        mv -f "$cache.tmp" "$cache.nr" && publish ready
     else
-        echo "Busy: requested port $1 is main/held/invalid for this modem" >&2
-        exit 2
+        publish empty
     fi
+}
+publish running || exit 2
+printf '%s %s\n' "$token" "$(cut -d. -f1 /proc/uptime)" > "$cache.epoch" || exit 2
+if [ "$mode" = --start ]; then
+    scan </dev/null >/dev/null 2>&1 &
+    echo running
 else
-    for cand in $VALID_PORTS; do
-        if is_safe_secondary_port "$cand"; then
-            PORT="$cand"
-            break
-        fi
-    done
-fi
-
-if [ -z "$PORT" ]; then
-    echo "Busy: no free secondary AT port available (main=$MAIN_PORT, valid=$VALID_PORTS)" >&2
-    exit 2
-fi
-
-LOCK_DIR="/tmp/qscan.lock.d"
-LOCK_PID="$LOCK_DIR/pid"
-TMP_OUT="/tmp/neighborcell_nr.tmp.$$"
-
-# Atomic lock with stale-PID recovery
-if ! mkdir "$LOCK_DIR" 2>/dev/null; then
-    OLD_PID="$(cat "$LOCK_PID" 2>/dev/null)"
-    if [ -n "$OLD_PID" ] && kill -0 "$OLD_PID" 2>/dev/null; then
-        echo "m01k21-scan-5g is already running (pid $OLD_PID)"
-        exit 0
-    fi
-    rm -rf "$LOCK_DIR"
-    mkdir "$LOCK_DIR" 2>/dev/null || exit 0
-fi
-
-echo "$$" > "$LOCK_PID"
-trap 'rm -rf "$LOCK_DIR" "$TMP_OUT"' EXIT INT TERM
-
-tom_modem -d "$PORT" -t 90 -o a -c "AT+QSCAN=2,1" > "$TMP_OUT" 2>/dev/null
-if grep -q "+QSCAN:" "$TMP_OUT" 2>/dev/null; then
-    mv -f "$TMP_OUT" /tmp/neighborcell_nr
-    COUNT="$(grep -c "+QSCAN:" /tmp/neighborcell_nr 2>/dev/null)"
-    echo "Scan complete via $PORT: found $COUNT cells (cached to /tmp/neighborcell_nr)"
-else
-    rm -f "$TMP_OUT"
-    echo "Scan finished via $PORT: no +QSCAN cells returned"
+    scan
+    cat "$cache.state"
 fi

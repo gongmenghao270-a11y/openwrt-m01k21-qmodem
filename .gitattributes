@@ -1,0 +1,5 @@
+*.patch text eol=lf whitespace=-blank-at-eol,-space-before-tab
+*.sh text eol=lf
+*.yml text eol=lf
+files/** text eol=lf
+tests/** text eol=lf
