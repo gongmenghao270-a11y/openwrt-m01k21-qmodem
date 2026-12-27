@@ -97,7 +97,7 @@ scan() {
 publish running || exit 2
 printf '%s %s\n' "$token" "$(cut -d. -f1 /proc/uptime)" > "$cache.epoch" || exit 2
 if [ "$mode" = --start ]; then
-    scan </dev/null >/dev/null 2>&1 &
+    (exec </dev/null >/dev/null 2>&1; scan) &
     echo running
 else
     scan

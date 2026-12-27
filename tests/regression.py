@@ -138,6 +138,10 @@ grep -qx 'delete network.simv6' ops || exit 1
 grep -qx 'remove simv6' ops || exit 1
 grep -qx 'call network reload' ops || exit 1
 : >ops
+old= pdp_type=ip
+set_if || exit 1
+grep -qx 'remove simv6' ops || exit 1
+: >ops
 pdp_type=invalid
 if set_if || [ -s ops ]; then exit 1; fi
 echo 'PDP: v6, dual, v4 removal, invalid type passed'
@@ -191,6 +195,29 @@ for pair in '2 3' '3 2' '3 4' '2 4'; do
     if choose; then exit 1; fi
 done
 echo 'scan: four port pairs and busy cases passed'
+''')
+    # RC3: Verify command substitution returns immediately on --start while background scan holds FD 5 lock.
+    start_block = scan[scan.index('if [ "$mode" = --start ]; then'):]
+    exercise(r'''
+mode=--start
+scan(){ sleep 2; }
+exec 5>./scan.lock
+flock -n 5 || exit 1
+t0=$(date +%s)
+out=$(
+''' + start_block + r'''
+)
+t1=$(date +%s)
+[ "$out" = running ] || exit 1
+[ $((t1 - t0)) -le 1 ] || { echo "command substitution blocked for $((t1 - t0))s" >&2; exit 1; }
+exec 5>&-
+if flock -n ./scan.lock -c true 2>/dev/null; then
+    echo "background scan lost lock early" >&2
+    exit 1
+fi
+sleep 3
+flock -n ./scan.lock -c true
+echo 'scan: RC3 non-blocking command substitution and background lock retention passed'
 ''')
     reset = (overlay/'usr/bin/m01k21-modem-reset').read_text()
     (wd/'real/port/usbmisc/cdc-wdm0').mkdir(parents=True)

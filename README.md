@@ -4,7 +4,7 @@
 
 专为 **MESH+ M01K21（Alwaylink MK01K21 / 鸿启富方案 MT7621 版）5G CPE** 打造的 **ImmortalWrt 24.10（Linux 6.6）+ 全中文 QModem** 完整适配补丁与 GitHub Actions 云编译仓库。
 
-> **v1.0.7 RC2 候选版** 见 [修复与验收方案](docs/v1.0.7.md)。在 Run #15 的基础上加强异常回包、开机锁取消、网络提交与日志保护。锁定、PIN、网络切换等改动须重新实机验收。旧开机锁需按当前 SIM 重新确认，自动 PIN 需配置匹配的 ICCID。
+> **v1.0.7 RC3 候选版** 见 [修复与验收方案](docs/v1.0.7.md)。在 RC2（Run #16）实机验证基础上，修复邻区扫描 BusyBox 管道阻塞导致的 LuCI 20s XHR 超时并实现轮询零 AT 打扰，新增移动/四网 5G 锁小区按需智能重搜（同小区零断流、卡 4G 自动 `CFUN=4→1` 恢复 5G SA + 真实驻留判定）、移动/广电共建共享双 PLMN 邻区合并去重，以及异卡临时锁策略保护与租约重试收口。
 
 > **重要硬件核对提醒**：市面上同模具 5G CPE 存在 MediaTek（MT7621）与 Qualcomm（IPQ）等不同硬件方案。**本仓库仅适用于下方实测规格的 MT7621 + 16MB SPI NOR 机型，切勿盲刷其他硬件方案！**
 
@@ -29,7 +29,7 @@
 1. **新内核与活跃软件源**：基于 ImmortalWrt `openwrt-24.10`（Linux 6.6），原生使用 `luci-ssl-openssl`，默认同时开启 **HTTP（80）与 HTTPS（443）** 双访问，`opkg` 在线软件包需核对对应系统与内核 ABI。
 2. **全中文 QModem（`FUjr/QModem`）**：
    - 集成新版纯 JS 前端 `luci-app-qmodem-next` + `quectel_cm_5G`，补全中文菜单栏翻译；
-   - **修复移远 RM500Q-GL 5G 邻区扫描与锁小区**：新增 `/usr/bin/m01k21-scan-5g`（按 `valid_at_ports` 动态反选同模组空闲副 AT 口执行 `AT+QSCAN=2,1` ，按实例和 USB 枚举限时缓存，覆盖 `ttyUSB2/3/4` 跳号组合，无空闲副口安全报忙不抢主口）；锁小区增加回读校验与白名单 `OK` 判断，并支持在未启用开机锁小区且无自定义锁命令时，每次真实 USB 枚举开机自动检测并清除 RM500Q-GL 残留 5G 锁（可通过 `uci set qmodem.main.m01k21_auto_clear_5g_lock=0` 关闭）；
+   - **修复移远 RM500Q-GL 5G 邻区扫描与锁小区**：新增 `/usr/bin/m01k21-scan-5g`（按 `valid_at_ports` 动态反选同模组空闲副 AT 口异步执行 `AT+QSCAN=2,1`，`running` 轮询期间零 AT 打扰主串口，前端自动合并移动/广电双 PLMN 重复邻区）；锁小区支持回读校验、同屏对比“锁定配置 vs 实时驻留小区”、智能按需射频重搜（锁当前同小区零断网；从 4G 锁 5G / 切异小区 / 从 4G 解锁时按需 `CFUN=4→1` 自动拉回 5G SA，不可接入时明确告警回落 4G），并在未启用开机锁且无自定义锁命令时，每次真实 USB 枚举开机自动清除残留 5G 锁（可通过 `uci set qmodem.main.m01k21_auto_clear_5g_lock=0` 关闭）；
    - **修复 16MB SPI NOR（JFFS2）下 `qmodem-smsd` 短信服务崩溃与掉电丢信**：默认将短信 SQLite 数据库路径改为内存盘 `/tmp/qmodem/sms.sqlite3`，并默认关闭自动删除（`sms_auto_delete_from_sim=0`）保留 SIM 卡原件（请注意定期手动清理 SIM 卡短信避免满卡）；
    - **修复跨网 IPv6 回程与 QMAP 接收丢包**：`quectel-CM-M` 添加 IPv6 地址时带上 `noprefixroute` 消除 `wwan0_1` 与 `br-lan` `/64` 竞争路由；`qmi_wwan_q.c` 将接收上限（`≥1500`）与运营商通告发送 MTU 解耦，并先校验子包完整性边界再 `skip_pkt`。
 3. **保留原厂分区并自动读取原厂 MAC**：

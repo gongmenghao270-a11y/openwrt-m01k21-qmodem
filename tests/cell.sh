@@ -14,6 +14,9 @@ iccid=12345678901234567890
 mode=0
 custom=''
 failure=0
+printf '%s\n' '+QENG: "servingcell","NOCONN","NR5G-SA","TDD", 460,00,3914D4014,969,720125,504990,41,12,-83,-12,22,1,-' > mock_serving
+mode_pref_reply='+QNWPREFCFG: "mode_pref",LTE:NR5G'
+after_cfun1_serving=''
 m01_tx(){
     echo "$1" >> history
     case "$1" in
@@ -25,6 +28,15 @@ m01_tx(){
         'AT+QNWLOCK='*,*)
             echo "$1" >> writes
             [ "$failure" != 1 ] || { echo ERROR; return; };;
+        'AT+QENG="servingcell"')
+            cat mock_serving;;
+        'AT+QNWPREFCFG="mode_pref"')
+            echo "$mode_pref_reply";;
+        AT+CFUN=4)
+            echo "$1" >> rf_ops;;
+        AT+CFUN=1)
+            echo "$1" >> rf_ops
+            [ -z "$after_cfun1_serving" ] || printf '%s\n' "$after_cfun1_serving" > mock_serving;;
         *) return 1;;
     esac
     echo OK
@@ -33,12 +45,18 @@ uci(){
     case "$3" in
         *.lockcell_boot_hook_enabled) echo "$mode";;
         *.lockcell_boot_hook_at_cmds) echo "$target";;
-        *.lockcell_boot_hook_sim_id) echo "$binding";;
+        *.lockcell_boot_hook_sim_id) [ -n "$binding" ] && echo "$binding" || return 1;;
         *.post_init_at_cmds) echo "$custom";;
         *) return 1;;
     esac
 }
-m01_cell_config(){ [ "$no_save" != 1 ] || return 1; echo "$2" >> saved_cmds; }
+m01_cell_config(){
+    [ "$no_save" != 1 ] || return 1
+    if [ "$4" = cancel ] && [ -n "$binding" ] && [ "$3" != "$binding" ]; then
+        return 3
+    fi
+    echo "$2" >> saved_cmds
+}
 check(){ "$@" || { echo "Failed assertion $*" >&2; exit 1; }; }
 manual(){ verified=0 saved=0; m01_manual 5>guard || :; check test "$lock_status" = "$1"; }
 check test "$(m01_parse "$(printf 'AT+QNWLOCK="common/5g"\r\nOK\r\n')" common/5g)" = free
@@ -122,3 +140,84 @@ flock -n 4
 if m01_boot sim swapped; then exit 1; fi
 check test "$(cat ./m01-sim.attempt)" = slot:10
 echo 'cell: bounded boot retry and changed enumeration passed'
+
+# RC3 3.1: action lock busy -> 2nd lease acquire fails -> 3rd lease acquire succeeds -> checked once.
+epoch=13 nr=free
+lease_tries=0
+flaky_lease(){
+    lease_tries=$((lease_tries + 1))
+    if [ "$lease_tries" = 1 ]; then
+        exec 4>&-
+        return 1
+    fi
+    return 0
+}
+exec 4>./m01-cell.lock
+flock -n 4
+m01_boot sim flaky_lease
+check test "$lease_tries" = 2
+check test "$(cat ./m01-sim.ok)" = slot:13
+
+epoch=14
+always_busy_lease(){ exec 4>&-; return 1; }
+exec 4>./m01-cell.lock
+flock -n 4
+rc=0
+m01_boot sim always_busy_lease || rc=$?
+check test "$rc" = 75
+check test "$(cat ./m01-sim.attempt)" != slot:14
+echo 'cell: RC3 transient lease re-acquire retry and unacquired rc=75 passed'
+
+# RC3 3.2: SIM B temporary lock (en_boot_hook=0) preserves SIM A's saved boot policy.
+iccid=12345678901234567890
+binding=$(m01_sim)
+iccid=99999999999999999999
+epoch=15 action=lock rat=1 scs=1 pci=969 arfcn=504990 band=41 en_boot_hook=0 auto_reselect=0
+nr=969,504990,30,41
+manual policy_preserved
+check test "$verified:$saved" = 1:0
+binding=""
+
+# RC3: m01_parse_serving + smart 5G auto_reselect (same-cell 0 RF cycle vs LTE fallback RF recovery)
+sa_srv='+QENG: "servingcell","NOCONN","NR5G-SA","TDD", 460,00,3914D4014,969,720125,504990,41,12,-83,-12,22,1,-'
+check test "$(m01_parse_serving "$(printf '%s\nOK\n' "$sa_srv")")" = 'NR|NR5G-SA|41|504990|969|30|-83|-12|22|460-00'
+lte_srv='+QENG: "servingcell","NOCONN","LTE","TDD",460,00,7F07B83,43,38950,40,5,5,7212,-81,-7,-54,18,0,-,46'
+check test "$(m01_parse_serving "$(printf '%s\nOK\n' "$lte_srv")")" = 'LTE|LTE|40|38950|43||-81|-7|18|460-00'
+endc_srv=$(printf '+QENG: "servingcell","NOCONN"\n+QENG: "LTE","FDD",460,01,1A2B3C,188,1850,3,5,5,1234,-88,-10,-58,14,0,-,30\n+QENG: "NR5G-NSA",460,01,822,-85,19,-11,627264,78,12,1')
+check test "$(m01_parse_serving "$(printf '%s\nOK\n' "$endc_srv")")" = 'ENDC|NR5G-NSA|78|627264|822|30|-85|-11|19|460-01'
+
+printf '%s\n' "$sa_srv" > mock_serving
+: > rf_ops
+auto_reselect=1 action=lock rat=1 scs=1 pci=969 arfcn=504990 band=41 en_boot_hook=0 nr=969,504990,30,41
+manual ok
+check test ! -s rf_ops
+check test "$reselected:$camp_status" = 0:matched
+
+printf '%s\n' "$lte_srv" > mock_serving
+after_cfun1_serving="$sa_srv"
+: > rf_ops
+manual ok
+check test "$reselected:$camp_status" = 1:matched
+check test "$(wc -l < rf_ops)" = 2
+
+printf '%s\n' "$lte_srv" > mock_serving
+after_cfun1_serving="$lte_srv"
+pci=870 arfcn=533070 nr=870,533070,30,41
+: > rf_ops
+manual ok
+check test "$reselected:$camp_status" = 1:fallback_lte
+
+action=unlock pci='' arfcn='' nr=free lte=0
+printf '%s\n' "$lte_srv" > mock_serving
+after_cfun1_serving="$sa_srv"
+: > rf_ops
+manual ok
+check test "$reselected:$camp_status" = 1:nr_camped
+
+action=reselect
+printf '%s\n' "$lte_srv" > mock_serving
+after_cfun1_serving="$sa_srv"
+: > rf_ops
+manual ok
+check test "$reselected:$camp_status" = 1:nr_camped
+echo 'cell: RC3 cross-SIM preserve, servingcell parser, and smart 5G reselection passed'
