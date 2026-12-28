@@ -1,3 +1,32 @@
+diff --git a/application/qmodem/files/etc/hotplug.d/usb/20-modem-usb b/application/qmodem/files/etc/hotplug.d/usb/20-modem-usb
+index cb9cda5..20592bc 100755
+--- a/application/qmodem/files/etc/hotplug.d/usb/20-modem-usb
++++ b/application/qmodem/files/etc/hotplug.d/usb/20-modem-usb
+@@ -7,7 +7,11 @@ hotplug_add_delay=$(uci -q get qmodem.main.hotplug_add_delay || echo 8)
+ [ -z "${DEVNUM}" ] && exit
+ 
+ 
+-slot=$(basename "${DEVPATH}")
++slot=$(basename "$DEVPATH")
++# Skip host root hubs only. Keep downstream devices and other hotplug hooks.
++case "$slot" in
++    usb[0-9]*) case "${slot#usb}" in *[!0-9]*) ;; *) return 0;; esac ;;
++esac
+ logger -t modem_hotplug "usb_event run slot: ${slot} action: ${ACTION}"
+ case "${ACTION}" in
+     bind|\
+diff --git a/application/qmodem/files/etc/init.d/qmodem_init b/application/qmodem/files/etc/init.d/qmodem_init
+index 853e863..605231e 100755
+--- a/application/qmodem/files/etc/init.d/qmodem_init
++++ b/application/qmodem/files/etc/init.d/qmodem_init
+@@ -9,6 +9,7 @@ start_service() {
+ 	config_load qmodem
+     _start_scand
+     config_foreach _mk_rundir modem-device
++    [ "$M01_SCAND_ONLY" = 1 ] && return 0
+     config_get block_auto_probe main block_auto_probe 0
+     config_get enable_pcie_scan main enable_pcie_scan 0
+     config_get enable_usb_scan main enable_usb_scan 1
 diff --git a/application/qmodem/files/etc/init.d/qmodem_led b/application/qmodem/files/etc/init.d/qmodem_led
 index 13c995b..47768be 100755
 --- a/application/qmodem/files/etc/init.d/qmodem_led
@@ -1065,6 +1094,20 @@ index a08c666..39bc54d 100755
 +	/usr/sbin/qmodem-settings "$direct_state" "$config_section" >/dev/null 2>&1 ||
  		m_debug "$config_section: direct settings completion state failed"
  fi
+diff --git a/application/qmodem/files/usr/share/qmodem/modem_scan.sh b/application/qmodem/files/usr/share/qmodem/modem_scan.sh
+index f460673..979f27c 100755
+--- a/application/qmodem/files/usr/share/qmodem/modem_scan.sh
++++ b/application/qmodem/files/usr/share/qmodem/modem_scan.sh
+@@ -17,7 +17,8 @@ scanc()
+     /usr/bin/modem_scanc "$@"
+     rc=$?
+     if [ "$rc" -eq 2 ] && [ -x /etc/init.d/qmodem_init ]; then
+-        /etc/init.d/qmodem_init start >/dev/null 2>&1
++        # Recover the socket without replaying all presets and boot scans.
++        M01_SCAND_ONLY=1 /etc/init.d/qmodem_init start >/dev/null 2>&1
+         sleep 1
+         /usr/bin/modem_scanc "$@"
+         rc=$?
 diff --git a/application/qmodem/files/usr/share/qmodem/modem_util.sh b/application/qmodem/files/usr/share/qmodem/modem_util.sh
 index b857986..832dd1a 100755
 --- a/application/qmodem/files/usr/share/qmodem/modem_util.sh
@@ -1087,7 +1130,7 @@ index b857986..832dd1a 100755
    local vendor_name="${vendor:-${manufacturer:-core}}"
    local platform_name="${platform:-unknown}"
 diff --git a/application/qmodem/files/usr/share/qmodem/vendor/quectel.sh b/application/qmodem/files/usr/share/qmodem/vendor/quectel.sh
-index 16dd7f9..7aace31 100755
+index 16dd7f9..4a41a2c 100755
 --- a/application/qmodem/files/usr/share/qmodem/vendor/quectel.sh
 +++ b/application/qmodem/files/usr/share/qmodem/vendor/quectel.sh
 @@ -956,30 +956,27 @@ set_lockband()
@@ -1293,7 +1336,7 @@ index 16dd7f9..7aace31 100755
  }
  
  get_neighborcell_lte(){
-@@ -1271,10 +1361,41 @@ set_neighborcell(){
+@@ -1271,10 +1361,42 @@ set_neighborcell(){
      band=$(echo $json_param | jq -r '.band')
      scs=$(echo $json_param | jq -r '.scs')
      en_boot_hook=$(echo $json_param | jq -r '.en_boot_hook // empty')
@@ -1312,6 +1355,7 @@ index 16dd7f9..7aace31 100755
 +            json_add_boolean verified "$verified"
 +            json_add_boolean boot_hook_saved "$saved"
 +            json_add_boolean reselected "$reselected"
++            json_add_string rf_status "$rf_status"
 +            [ -z "$camp_status" ] || json_add_string camp_status "$camp_status"
 +            if [ -n "$srv_rat" ]; then
 +                json_add_object serving_cell
@@ -1336,7 +1380,7 @@ index 16dd7f9..7aace31 100755
              ;;
          "unisoc")
              lockcell_unisoc
-@@ -1298,27 +1419,6 @@ set_neighborcell(){
+@@ -1298,27 +1420,6 @@ set_neighborcell(){
      json_close_object
  }
  
@@ -1657,10 +1701,10 @@ index 830afdd..379d351 100644
  
  	// Get network preference
 diff --git a/luci/luci-app-qmodem-next/htdocs/luci-static/resources/view/qmodem/config_advanced.js b/luci/luci-app-qmodem-next/htdocs/luci-static/resources/view/qmodem/config_advanced.js
-index dea8f28..6ab377e 100644
+index dea8f28..54e2976 100644
 --- a/luci/luci-app-qmodem-next/htdocs/luci-static/resources/view/qmodem/config_advanced.js
 +++ b/luci/luci-app-qmodem-next/htdocs/luci-static/resources/view/qmodem/config_advanced.js
-@@ -631,7 +631,225 @@ return view.extend({
+@@ -631,7 +631,248 @@ return view.extend({
  		});
  	},
  
@@ -1700,7 +1744,10 @@ index dea8f28..6ab377e 100644
 +        if (nrLocked) {
 +            if ((srv.rat === 'NR' || srv.rat === 'ENDC') &&
 +                String(srv.pci) === String(status.NR_PCI) &&
-+                String(srv.arfcn) === String(status.NR_Freq)) {
++                String(srv.arfcn) === String(status.NR_Freq) &&
++                (!srv.band || !status.NR_Band || Number(srv.band) === Number(status.NR_Band)) &&
++                (!srv.scs || status.NR_SCS == null || status.NR_SCS === '' ||
++                 Number(srv.scs) === ([15,30,60,120,240][Number(status.NR_SCS)] || Number(status.NR_SCS)))) {
 +                return { state: 'matched', text: '已驻留 5G 锁定目标' };
 +            }
 +            if (srv.rat === 'LTE') {
@@ -1797,6 +1844,23 @@ index dea8f28..6ab377e 100644
 +        var kind = ok ? 'success' : 'error';
 +        var msg = '';
 +
++        if (r.rf_status === 'rf_unverified' || r.rf_status === 'identity_changed') {
++            msg = r.verified === true && r.action === action ?
++                (action === 'unlock' ? '已解除小区锁。' : '锁参数已回读。') : '';
++            if (r.rf_status === 'identity_changed') msg += '设备或控制状态变化，已停止操作。';
++            msg += '射频恢复未确认，请检查模组状态。';
++            if (r.lock_status === 'policy_preserved') msg += '另一张 SIM 卡的开机锁策略已保留。';
++            else if (action !== 'reselect' && !r.boot_hook_saved) msg += '开机策略同步未确认。';
++            ui.addNotification(null, E('p', msg), 'error');
++            return;
++        }
++        if (r.rf_status === 'cycle_unconfirmed') {
++            ui.addNotification(null, E('p', '射频当前开启，未确认完成重搜。'), 'warning');
++        }
++        if (r.rf_status === 'skipped' || r.rf_status === 'cooldown') {
++            ui.addNotification(null, E('p', r.rf_status === 'cooldown' ?
++                '距上次重搜不足 60 秒，已跳过。' : '未满足安全条件，未执行射频重搜。'), 'warning');
++        }
 +        if (action === 'reselect') {
 +            if (ok) {
 +                if (r.camp_status === 'nr_camped') {
@@ -1807,7 +1871,7 @@ index dea8f28..6ab377e 100644
 +                    msg = '射频已刷新，但当前仍驻留在 4G：' + (srvText || 'LTE') + '（请核对锁定目标或周边 5G 覆盖）。';
 +                } else {
 +                    kind = 'info';
-+                    msg = '射频已刷新，模组正在重新搜网，几秒后将自动更新驻留状态...';
++                    msg = '射频已恢复，暂未确认驻留。';
 +                }
 +            } else {
 +                kind = 'error';
@@ -1824,9 +1888,9 @@ index dea8f28..6ab377e 100644
 +                    '；检测到另一张 SIM 卡保存的开机锁策略，已安全保留（不在当前卡生效）。';
 +            } else if (r.camp_status === 'fallback_lte') {
 +                msg = '临时锁参数已写入，但目标 5G 小区未能接入，已回落至 ' + (srvText || '4G LTE') +
-+                    ' 保底联网；另一张 SIM 卡保存的开机锁已安全保留。';
++                    '；另一张 SIM 卡保存的开机锁已安全保留。';
 +            } else {
-+                msg = '临时锁小区已生效' + (srvText ? '（当前驻留：' + srvText + '）' : '') +
++                msg = '临时锁参数已回读' + (srvText ? '（当前驻留：' + srvText + '）' : '') +
 +                    '；检测到另一张 SIM 卡保存的开机锁策略，已安全保留。';
 +            }
 +            ui.addNotification(null, E('p', msg), kind);
@@ -1837,11 +1901,11 @@ index dea8f28..6ab377e 100644
 +            if (r.camp_status === 'matched') {
 +                kind = 'success';
 +                msg = '已锁定并成功驻留目标小区：' + (srvText || '目标小区') +
-+                    (r.reselected ? '（已自动重搜入网）' : '（同小区无感生效）');
++                    (r.reselected ? '（已自动重搜入网）' : '（未执行射频重搜）');
 +            } else if (r.camp_status === 'fallback_lte') {
 +                kind = 'warning';
 +                msg = '锁参数已写入，但目标 5G 小区未能接入，当前已回落至 ' + (srvText || '4G LTE') +
-+                    ' 保底联网！建议换锁其他 5G 小区或点击解锁。';
++                    '！建议换锁其他 5G 小区或点击解锁。';
 +            } else if (r.camp_status === 'other_nr' || r.camp_status === 'other_lte') {
 +                kind = 'warning';
 +                msg = '锁参数已回读确认，但当前实际驻留（' + (srvText || '其他小区') + '）与锁定目标不一致。';
@@ -1857,14 +1921,17 @@ index dea8f28..6ab377e 100644
 +        }
 +
 +        if (ok && action === 'unlock') {
-+            if (r.camp_status === 'searching') {
++            if (r.camp_status === 'fallback_lte' || (r.serving_cell && r.serving_cell.rat === 'LTE')) {
++                kind = 'warning';
++                msg = '已解除小区锁。' + (r.reselected ? '已完成重搜，' : '') + '当前仍驻留 ' + (srvText || 'LTE');
++            } else if (r.camp_status === 'searching') {
 +                kind = 'info';
 +                msg = '已解除 5G/4G 小区锁并同步开机策略，模组正在重搜 5G 网络...';
 +            } else {
 +                kind = 'success';
 +                msg = '已解除 5G/4G 小区锁并同步开机策略' +
 +                    (srvText ? '，当前驻留：' + srvText : '。实际驻留请查看服务小区。') +
-+                    (r.reselected ? '（已自动重搜恢复 5G）' : '');
++                    (r.reselected ? '（已执行重搜）' : '');
 +            }
 +            ui.addNotification(null, E('p', msg), kind);
 +            return;
@@ -1887,7 +1954,7 @@ index dea8f28..6ab377e 100644
  		var self = this;
  		var container = E('fieldset', { 'class': 'cbi-section' });
  		var legend = E('legend', {}, _('Neighbor Cell / Lock Cell'));
-@@ -759,7 +977,7 @@ return view.extend({
+@@ -759,7 +1000,7 @@ return view.extend({
  			'type': 'text',
  			'class': 'cbi-input-text',
  			'id': 'band_input_' + modem.id,
@@ -1896,7 +1963,7 @@ index dea8f28..6ab377e 100644
  		});
  		bandField.appendChild(bandInput);
  		bandRow.appendChild(bandField);
-@@ -776,7 +994,8 @@ return view.extend({
+@@ -776,7 +1017,8 @@ return view.extend({
  			'class': 'cbi-input-select',
  			'id': 'scs_select_' + modem.id
  		});
@@ -1906,7 +1973,7 @@ index dea8f28..6ab377e 100644
  		scsSelect.appendChild(E('option', { 'value': '1' }, '30KHZ'));
  		scsField.appendChild(scsSelect);
  		scsRow.appendChild(scsField);
-@@ -796,7 +1015,31 @@ return view.extend({
+@@ -796,7 +1038,30 @@ return view.extend({
  		bootHookSection.appendChild(bootHookField);
  		settingsSection.appendChild(bootHookSection);
  
@@ -1917,12 +1984,11 @@ index dea8f28..6ab377e 100644
 +		var autoReselectField = E('div', { 'class': 'cbi-value-field' });
 +		var autoReselectCheckbox = E('input', {
 +			'type': 'checkbox',
-+			'id': 'auto_reselect_lockcell_' + modem.id,
-+			'checked': true
++			'id': 'auto_reselect_lockcell_' + modem.id
 +		});
 +		autoReselectField.appendChild(autoReselectCheckbox);
 +		autoReselectField.appendChild(E('span', { 'style': 'margin-left: 6px;' },
-+			'锁定或解锁后若仍停留在 4G / 旧小区，自动刷新射频重搜入网（同小区零断流，触发时重连约 5~10 秒）'));
++			'仅手动操作。锁定 5G 未匹配或解除 5G 锁后仍驻留 LTE 时尝试重搜一次，可能短时断网。'));
 +		autoReselectSection.appendChild(autoReselectField);
 +		settingsSection.appendChild(autoReselectSection);
 +
@@ -1939,7 +2005,7 @@ index dea8f28..6ab377e 100644
  		var buttonSection = E('div', { 'class': 'cbi-value' });
  		buttonSection.appendChild(E('label', { 'class': 'cbi-value-title' }, ''));
  		var buttonField = E('div', { 'class': 'cbi-value-field' });
-@@ -805,30 +1048,27 @@ return view.extend({
+@@ -805,30 +1070,27 @@ return view.extend({
  			'id': 'unlock_button_' + modem.id,
  			'style': 'margin-right: 10px;',
  			'click': function() {
@@ -1979,7 +2045,7 @@ index dea8f28..6ab377e 100644
  					ui.addNotification(null, E('p', _('Error: %s').format(e.message)), 'error');
  					btn.disabled = false;
  					btn.textContent = _('Unlock Cell');
-@@ -836,17 +1076,23 @@ return view.extend({
+@@ -836,17 +1098,23 @@ return view.extend({
  			}
  		}, _('Unlock Cell'));
  		buttonField.appendChild(unlockButton);
@@ -2006,7 +2072,7 @@ index dea8f28..6ab377e 100644
  				};
  
  				if (!config.pci || !config.arfcn) {
-@@ -854,25 +1100,29 @@ return view.extend({
+@@ -854,25 +1122,29 @@ return view.extend({
  					return;
  				}
  
@@ -2046,7 +2112,7 @@ index dea8f28..6ab377e 100644
  					ui.addNotification(null, E('p', _('Error: %s').format(e.message)), 'error');
  					submitButton.disabled = false;
  					submitButton.textContent = _('Apply');
-@@ -880,6 +1130,40 @@ return view.extend({
+@@ -880,6 +1152,40 @@ return view.extend({
  			}
  		}, _('Apply'));
  		buttonField.appendChild(submitButton);
@@ -2087,7 +2153,7 @@ index dea8f28..6ab377e 100644
  		buttonSection.appendChild(buttonField);
  		settingsSection.appendChild(buttonSection);
  
-@@ -894,6 +1178,8 @@ return view.extend({
+@@ -894,6 +1200,8 @@ return view.extend({
  			band: bandInput,
  			scs: scsSelect,
  			bootHook: bootHookCheckbox,
@@ -2096,7 +2162,7 @@ index dea8f28..6ab377e 100644
  			bandRow: bandRow,
  			scsRow: scsRow
  		};
-@@ -903,10 +1189,11 @@ return view.extend({
+@@ -903,10 +1211,11 @@ return view.extend({
  		return container;
  	},
  
@@ -2110,7 +2176,7 @@ index dea8f28..6ab377e 100644
  			if (!result) {
  				dom.content(neighborList, E('div', { 'class': 'alert-message warning' },
  					_('No result returned from neighbor cell scan')));
-@@ -915,18 +1202,37 @@ return view.extend({
+@@ -915,18 +1224,37 @@ return view.extend({
  				return;
  			}
  			result = result.neighborcell;
@@ -2153,7 +2219,7 @@ index dea8f28..6ab377e 100644
  				dom.content(neighborList, E('div', { 'class': 'alert-message info' },
  					_('No neighbor cells found. Make sure the modem has network signal.')));
  				scanButton.disabled = false;
-@@ -986,9 +1292,26 @@ return view.extend({
+@@ -986,9 +1314,26 @@ return view.extend({
  				container.appendChild(nrSection);
  			}
  
@@ -2180,7 +2246,7 @@ index dea8f28..6ab377e 100644
  
  		}).catch(function(e) {
  			console.error('getNeighborCell error:', e);
-@@ -1002,10 +1325,12 @@ return view.extend({
+@@ -1002,10 +1347,12 @@ return view.extend({
  	createNeighborCellRow: function(modem, ratType, cellInfo, ratValue) {
  		var self = this;
  		
@@ -2194,7 +2260,7 @@ index dea8f28..6ab377e 100644
  		var ratBadge = E('span', { 
  			'class': 'label',
  			'style': 'padding: 2px 8px; border-radius: 3px; font-weight: bold; ' + 
-@@ -1017,11 +1342,11 @@ return view.extend({
+@@ -1017,11 +1364,11 @@ return view.extend({
  		// Cell info column
  		var infoCell = E('td', { 'class': 'td cbi-section-table-cell' });
  		var infoParts = [];
@@ -2208,7 +2274,7 @@ index dea8f28..6ab377e 100644
  				]));
  			}
  		}
-@@ -1044,14 +1369,17 @@ return view.extend({
+@@ -1044,14 +1391,17 @@ return view.extend({
  
  				var inputs = self.neighborCellInputs[modem.id];
  				inputs.rat.value = ratValue.toString();
@@ -2228,7 +2294,7 @@ index dea8f28..6ab377e 100644
  				} else {
  					inputs.bandRow.style.display = 'none';
  					inputs.scsRow.style.display = 'none';
-@@ -1066,14 +1394,13 @@ return view.extend({
+@@ -1066,14 +1416,13 @@ return view.extend({
  		return row;
  	},
  
@@ -2245,7 +2311,7 @@ index dea8f28..6ab377e 100644
  				} else {
  					dom.content(statusContent, E('em', {}, _('No status information available')));
  				}
-@@ -1083,10 +1410,32 @@ return view.extend({
+@@ -1083,10 +1432,32 @@ return view.extend({
  			return;
  		}
  
@@ -2281,7 +2347,7 @@ index dea8f28..6ab377e 100644
  			}
  
  			var statusItems = [];
-@@ -1096,24 +1445,27 @@ return view.extend({
+@@ -1096,24 +1467,27 @@ return view.extend({
  				}
  			}
  			if (bootHookStatus && bootHookStatus.enabled) {

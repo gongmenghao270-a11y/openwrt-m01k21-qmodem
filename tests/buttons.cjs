@@ -64,3 +64,18 @@ assert.strictEqual(page.evaluateLockMatch({NR:'locked',NR_PCI:'969',NR_Freq:'504
 assert.strictEqual(page.evaluateLockMatch({NR:'locked',NR_PCI:'870',NR_Freq:'533070'}, {rat:'LTE',band:'40',pci:'43',arfcn:'38950'}).state, 'fallback_lte');
 assert.strictEqual(page.evaluateLockMatch({NR:'unlock',LTE:'unlock'}, {rat:'NR',pci:'969',arfcn:'504990'}), null);
 console.log('LuCI: RC3 multi-PLMN merge, match badge and smart reselect notices passed');
+
+const unlock = {...success, action:'unlock', reselected:true, camp_status:'fallback_lte',
+    serving_cell:{rat:'LTE',band:'40',pci:'43',arfcn:'38950'}};
+page.showCellResult({result:unlock},'unlock');
+assert(notices.at(-1).kind === 'warning' && notices.at(-1).message.includes('LTE B40'));
+assert(!notices.at(-1).message.includes('恢复 5G'));
+page.showCellResult({result:{...unlock,rf_status:'rf_unverified',lock_status:'policy_preserved',boot_hook_saved:false}},'unlock');
+assert(notices.at(-1).kind === 'error' && notices.at(-1).message.includes('另一张 SIM'));
+assert(notices.at(-1).message.includes('恢复未确认') && !notices.at(-1).message.includes('B40'));
+const target = {NR:'locked',NR_PCI:'0',NR_Freq:'504990',NR_Band:'41',NR_SCS:'30'};
+const serving = {rat:'NR',pci:'0',arfcn:'504990',band:'41',scs:'30'};
+assert.equal(page.evaluateLockMatch(target,serving).state,'matched');
+for (const diff of [{band:'78'},{scs:'15'}])
+    assert.equal(page.evaluateLockMatch(target,{...serving,...diff}).state,'mismatch');
+console.log('RC4: LTE after unlock, RF warnings and exact NR target passed');

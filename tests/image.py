@@ -25,7 +25,9 @@ assert 'mesh,mk01k21' in meta.get('new_supported_devices',meta['supported_device
 js = 'www/luci-static/resources/view/qmodem/config_advanced.js'
 overlay = repo/'files'
 files = [str(p.relative_to(overlay)) for p in overlay.rglob('*') if p.is_file()]
-scripts = {'usr/share/qmodem/modem_dial.sh':'pin_fail_guard_',
+scripts = {'etc/init.d/qmodem_init':'M01_SCAND_ONLY',
+           'etc/hotplug.d/usb/20-modem-usb':'slot#usb',
+           'usr/share/qmodem/modem_scan.sh':'M01_SCAND_ONLY=1','usr/share/qmodem/modem_dial.sh':'pin_fail_guard_',
            'usr/sbin/qmodem-settings':'m01_boot',
            'usr/share/qmodem/vendor/quectel.sh':'m01_manual',
            'usr/share/qmodem/modem_util.sh':'m01-cell.sh',
@@ -50,10 +52,10 @@ with tempfile.TemporaryDirectory() as tmp:
     rc2 = {
         'usr/share/qmodem/modem_dial.sh': ['m01_cpin_is', 'm01_prepare_log', 'm01_sync_dns', 'network.pending', 'm01_ifup'],
         'usr/sbin/qmodem-settings': ['wait_for_cell', 'direct-degraded'],
-        'usr/share/qmodem/vendor/quectel.sh': ['nr_free', 'lte_free', 'auto_reselect', 'serving_cell', 'boot_hook_bound'],
+        'usr/share/qmodem/vendor/quectel.sh': ['nr_free', 'lte_free', 'auto_reselect', 'rf_status', 'serving_cell', 'boot_hook_bound'],
         'usr/share/qmodem/m01-cell.sh': ['m01_parse_serving', 'm01_rf_cycle', 'camp_status'],
         'usr/bin/m01k21-scan-5g': ['(exec </dev/null >/dev/null 2>&1; scan) &'],
-        js: ['boot_hook_saved', 'cancel_failed', 'nr_free', 'lte_free', 'mergeNrCells', 'evaluateLockMatch', 'auto_reselect'],
+        js: ['boot_hook_saved', 'cancel_failed', 'nr_free', 'lte_free', 'mergeNrCells', 'evaluateLockMatch', 'auto_reselect', 'rf_unverified'],
     }
     for name, markers in rc2.items():
         data = (root/name).read_text()

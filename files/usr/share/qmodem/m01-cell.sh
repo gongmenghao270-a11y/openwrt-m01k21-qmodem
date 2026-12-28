@@ -59,6 +59,7 @@ m01_parse_serving() {
         gsub(/[" \t]/, "")
         n = split($0, f, ",")
         if (f[1] == "servingcell") {
+            if (f[2] != "NOCONN" && f[2] != "CONNECT") { rat="SEARCH"; mode=f[2]; searching=1; next }
             if (f[3] == "NR5G-SA") {
                 rat="NR"; mode="NR5G-SA"; plmn=f[5] "-" f[6]
                 pci=f[8]; arfcn=f[10]; band=f[11]
@@ -70,7 +71,8 @@ m01_parse_serving() {
             } else if (rat == "") {
                 rat="SEARCH"; mode=(f[2] != "" ? f[2] : "SEARCH")
             }
-        } else if (f[1] == "LTE" && rat != "ENDC") {
+        } else if (searching) next
+        else if (f[1] == "LTE" && rat != "ENDC") {
             rat="LTE"; mode="LTE"; plmn=f[3] "-" f[4]
             pci=f[6]; arfcn=f[7]; band=f[8]
             rsrp=f[12]; rsrq=f[13]; sinr=f[15]; scs=""
@@ -82,6 +84,9 @@ m01_parse_serving() {
     }
     END {
         if (rat == "") exit 1
+        if (rat != "SEARCH" && (pci !~ /^[0-9]+$/ || pci+0 > (rat=="LTE" ? 503 : 1007) ||
+            arfcn !~ /^[0-9]+$/ || arfcn+0 < 1 || band !~ /^[0-9]+$/ || band+0 < 1 ||
+            plmn !~ /^[0-9][0-9][0-9]-[0-9][0-9][0-9]?$/)) exit 1
         for (k in f) delete f[k]
         if (rsrp == "-") rsrp=""
         if (rsrq == "-") rsrq=""
@@ -106,29 +111,122 @@ EOF
 m01_target_matched() {
     if [ "$1" = 1 ]; then
         case "$srv_rat" in NR|ENDC) ;; *) return 1;; esac
+        [ -z "$srv_band" ] || [ "$srv_band" = "$band" ] || return 1
+        [ -z "$srv_scs" ] || [ "$srv_scs" = "$((15 << scs))" ] || return 1
     else
         [ "$srv_rat" = LTE ] || return 1
     fi
     [ "$srv_pci" = "$2" ] && [ "$srv_arfcn" = "$3" ]
 }
-m01_rf_cycle() {
-    local raw try
+m01_rf_current() {
+    local main
     m01_current || return 1
-    raw=$(m01_tx "AT+CFUN=4") && m01_ok "$raw" || return 1
-    sleep 1
-    for try in 1 2 3; do
-        m01_current || :
-        raw=$(m01_tx "AT+CFUN=1") && m01_ok "$raw" && return 0
+    main=$(uci -q get "qmodem.$section.override_at_port") || main=""
+    [ -n "$main" ] || main=$(uci -q get "qmodem.$section.at_port") || return 1
+    [ "$main" = "$at_port" ]
+}
+m01_cfun() {
+    local raw
+    raw=$(m01_tx 'AT+CFUN?') && m01_ok "$raw" || return 1
+    printf '%s\n' "$raw" | awk '/^\+CFUN:/ {gsub(/[ \t\r]/,""); v=substr($0,7); n++}
+        END { if (n!=1 || v!~/^[0-9]+$/) exit 1; print v }'
+}
+m01_uptime() { cut -d. -f1 /proc/uptime; }
+
+# This child inherits the operation lock. Losing the web caller must not
+# interrupt recovery. Never repeat CFUN=4, even on a transport error.
+m01_rf_worker() {
+    trap '' HUP INT TERM
+    local state try observed=0
+    m01_rf_current || return 2
+    m01_tx 'AT+CFUN=4' >/dev/null || :
+    for try in 1 2 3 4; do
         sleep 1
+        m01_rf_current || return 2
+        state=$(m01_cfun) || state=unknown
+        case "$state" in
+            1)
+                # A delayed transition may follow a lost close reply.
+                if [ "$try" != 1 ]; then
+                    [ "$observed" = 1 ] || return 3
+                    return 0
+                fi
+                continue;;
+            4) observed=1;;
+            unknown) ;;
+            *) return 2;;
+        esac
+        [ "$try" -lt 4 ] && [ "$(m01_uptime)" -lt "$deadline" ] || return 1
+        m01_rf_current || return 2
+        m01_tx 'AT+CFUN=1' >/dev/null || :
     done
     return 1
+}
+m01_rf_cycle() {
+    local raw now last old deadline pid rc=0
+    rf_status=skipped
+    m01_rf_current && [ "$(m01_cfun)" = 1 ] || return 1
+    raw=$(m01_tx 'AT+CPIN?') && m01_ok "$raw" &&
+        printf '%s\n' "$raw" | tr -d '\r' | grep -qE '^\+CPIN: *READY *$' || return 1
+    now=$(m01_uptime) || return 1
+    if [ "$action" != reselect ] && [ -s "$stamp.rf" ] &&
+       read -r last old < "$stamp.rf" && [ "$old" = "$token" ] && [ "$((now-last))" -lt 60 ]; then
+        rf_status=cooldown
+        return 1
+    fi
+    deadline=$((now+45))
+    printf '%s %s\n' "$now" "$token" > "$stamp.rf.tmp" && mv "$stamp.rf.tmp" "$stamp.rf" || return 1
+    m01_reset_serving
+    rf_status=rf_unverified
+    m01_rf_worker </dev/null >/dev/null 2>&1 &
+    pid=$!
+    wait "$pid" || rc=$?
+    case "$rc" in
+        0) rf_status=restored; return 0;;
+        2) rf_status=identity_changed;;
+        3) rf_status=cycle_unconfirmed; return 1;;
+    esac
+    logger -t m01-cell "RF recovery unconfirmed section=$section status=$rf_status"
+    return 1
+}
+m01_mismatch() {
+    case "$srv_rat" in
+        LTE) return 0;;
+        NR|ENDC) [ "$action" = lock ] && ! m01_target_matched 1 "$pci" "$arfcn";;
+        *) return 1;;
+    esac
+}
+m01_observe() {
+    local pref
+    m01_current && m01_read_serving || return 0
+    [ "$auto_reselect" = 1 ] && [ "$saved" = 1 ] || return 0
+    if [ "$action" = unlock ]; then
+        [ "$had_nr" = 1 ] || return 0
+    else
+        [ "$rat" = 1 ] || return 0
+    fi
+    m01_mismatch || return 0
+    sleep 1
+    m01_current || { m01_reset_serving; return 1; }
+    m01_read_serving && m01_mismatch || return 0
+    rf_status=skipped
+    pref=$(m01_tx 'AT+QNWPREFCFG="mode_pref"') && m01_ok "$pref" &&
+        printf '%s\n' "$pref" | tr -d '\r "' | grep -qiE '^\+QNWPREFCFG:mode_pref,(AUTO|([A-Z0-9]+:)*NR5G(:[A-Z0-9]+)*)$' || return 0
+    if m01_rf_cycle; then
+        reselected=1
+        if [ "$action" = unlock ]; then
+            m01_wait_target any_nr "" "" 6 || :
+        else
+            m01_wait_target "$rat" "$pci" "$arfcn" 6 || :
+        fi
+    fi
 }
 m01_wait_target() {
     local t_rat="$1" t_pci="$2" t_arfcn="$3" max="${4:-6}" i=0
     while [ "$i" -lt "$max" ]; do
         sleep 1
         i=$((i + 1))
-        m01_current || return 1
+        m01_current || { m01_reset_serving; return 1; }
         m01_read_serving || continue
         if [ "$t_rat" = any_nr ]; then
             case "$srv_rat" in NR|ENDC) return 0;; esac
@@ -311,8 +409,8 @@ m01_cell_config() (
 # request action and fields are decoded by set_neighborcell. Guard FD 5 is shared
 # with startup so an outstanding boot action cannot supersede a manual operation.
 m01_manual() {
-    local section="$config_section" domain value cmd="" sim="" token stamp rc=0 mode_raw=""
-    ok4=0 ok5=0 reselected=0 camp_status=""
+    local section="$config_section" domain value cmd="" sim="" token stamp rc=0 had_nr=0 before=""
+    ok4=0 ok5=0 reselected=0 camp_status="" rf_status=not_requested
     m01_reset_serving
     lock_status=busy
     flock -n 5 || return 1
@@ -371,22 +469,15 @@ m01_manual() {
         m01_current || return 1
         m01_cell_config "$section" "" "$sim" cancel || rc=$?
         case "$rc" in 0) saved=1;; 3) saved=0;; *) return 1;; esac
+        if [ "$auto_reselect" = 1 ] && m01_current && before=$(m01_query common/5g) && [ "$before" != free ]; then
+            had_nr=1
+        fi
         m01_set_verify common/5g 0 && ok5=1
         m01_set_verify common/4g 0 && ok4=1
         [ "$ok5" = 1 ] || { lock_status=nr_unverified; return 1; }
         [ "$ok4" = 1 ] || { lock_status=lte_unverified; return 1; }
         verified=1
-        if [ "$auto_reselect" = 1 ] && m01_current; then
-            m01_read_serving || :
-            if [ "$srv_rat" != NR ] && [ "$srv_rat" != ENDC ]; then
-                mode_raw=$(m01_tx 'AT+QNWPREFCFG="mode_pref"') || mode_raw=""
-                if m01_ok "$mode_raw" && printf '%s\n' "$mode_raw" | grep -qiE 'NR5G|AUTO'; then
-                    if m01_rf_cycle; then
-                        reselected=1
-                        m01_wait_target any_nr "" "" 6 || :
-                    fi
-                fi
-            fi
+        if m01_observe; then
             case "$srv_rat" in
                 NR|ENDC) camp_status=nr_camped;;
                 LTE) camp_status=fallback_lte;;
@@ -411,18 +502,7 @@ m01_manual() {
             m01_cell_config "$section" "" "$sim" cancel || rc=$?
             case "$rc" in 0) saved=1;; 3) saved=0;; *) return 1;; esac
         fi
-        if [ "$auto_reselect" = 1 ] && m01_current; then
-            m01_read_serving || :
-            if ! m01_target_matched "$rat" "$pci" "$arfcn"; then
-                sleep 1
-                m01_read_serving || :
-            fi
-            if ! m01_target_matched "$rat" "$pci" "$arfcn"; then
-                if m01_rf_cycle; then
-                    reselected=1
-                    m01_wait_target "$rat" "$pci" "$arfcn" 6 || :
-                fi
-            fi
+        if m01_observe; then
             if m01_target_matched "$rat" "$pci" "$arfcn"; then
                 camp_status=matched
             elif [ "$rat" = 1 ] && [ "$srv_rat" = LTE ]; then
@@ -438,7 +518,7 @@ m01_manual() {
             fi
         fi
     fi
-    m01_current || { lock_status=state_failed; return 1; }
+    m01_current || { m01_reset_serving; camp_status=unknown; lock_status=state_failed; return 1; }
     printf '%s\n' "$token" > "$stamp.ok" || { lock_status=state_failed; return 1; }
     [ "$saved" = 1 ] || { lock_status=policy_preserved; return 1; }
     lock_status=ok

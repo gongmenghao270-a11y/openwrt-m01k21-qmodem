@@ -7,6 +7,8 @@ logger(){ :; }
 m01_renew(){ return 0; }
 m01_token(){ echo "slot:$epoch"; }
 epoch=1
+at_port=/dev/ttyUSB2
+echo 1 > cfun
 config_section=sim
 action=lock rat=1 scs=1 pci=822 arfcn=633984 band=78 en_boot_hook=1
 nr=free lte=free
@@ -22,20 +24,29 @@ m01_tx(){
     case "$1" in
         AT+QCCID) echo "+QCCID: $iccid";;
         'AT+QNWLOCK="common/5g"')
+            if [ "$epoch" = 17 ] && [ -f unlocked ]; then echo OK; return; fi
             [ "$nr" != error ] || return 1
             [ "$nr" = free ] || echo "+QNWLOCK:\"common/5g\",$nr";;
         'AT+QNWLOCK="common/4g"') echo "+QNWLOCK: \"common/4g\",$lte";;
         'AT+QNWLOCK='*,*)
             echo "$1" >> writes
+            if [ "$epoch" = 17 ] && [ "$1" = 'AT+QNWLOCK="common/5g",0' ]; then touch unlocked; fi
             [ "$failure" != 1 ] || { echo ERROR; return; };;
         'AT+QENG="servingcell"')
             cat mock_serving;;
         'AT+QNWPREFCFG="mode_pref"')
             echo "$mode_pref_reply";;
+        'AT+CPIN?') echo '+CPIN: READY';;
+        'AT+CFUN?') echo "+CFUN: $(cat cfun)";;
         AT+CFUN=4)
-            echo "$1" >> rf_ops;;
+            echo "$1" >> rf_ops
+            echo 4 > cfun
+            [ "$lost_close" != 1 ] || return 1;;
         AT+CFUN=1)
             echo "$1" >> rf_ops
+            [ "$blocked" != 1 ] || return 1
+            echo 1 > cfun
+            [ "$lost_open" != 1 ] || return 1
             [ -z "$after_cfun1_serving" ] || printf '%s\n' "$after_cfun1_serving" > mock_serving;;
         *) return 1;;
     esac
@@ -43,6 +54,7 @@ m01_tx(){
 }
 uci(){
     case "$3" in
+        *.at_port) echo "$at_port";;
         *.lockcell_boot_hook_enabled) echo "$mode";;
         *.lockcell_boot_hook_at_cmds) echo "$target";;
         *.lockcell_boot_hook_sim_id) [ -n "$binding" ] && echo "$binding" || return 1;;
@@ -202,15 +214,23 @@ check test "$(wc -l < rf_ops)" = 2
 
 printf '%s\n' "$lte_srv" > mock_serving
 after_cfun1_serving="$lte_srv"
+epoch=16
 pci=870 arfcn=533070 nr=870,533070,30,41
 : > rf_ops
 manual ok
 check test "$reselected:$camp_status" = 1:fallback_lte
 
+epoch=17
 action=unlock pci='' arfcn='' nr=free lte=0
 printf '%s\n' "$lte_srv" > mock_serving
 after_cfun1_serving="$sa_srv"
 : > rf_ops
+manual ok
+check test "$reselected:$camp_status" = 0:fallback_lte
+check test ! -s rf_ops
+# Emulate an actual NR lock disappearing on unlock.
+nr=870,533070,30,41
+rm -f unlocked
 manual ok
 check test "$reselected:$camp_status" = 1:nr_camped
 
@@ -221,3 +241,24 @@ after_cfun1_serving="$sa_srv"
 manual ok
 check test "$reselected:$camp_status" = 1:nr_camped
 echo 'cell: RC3 cross-SIM preserve, servingcell parser, and smart 5G reselection passed'
+
+lost_close=1 lost_open=1
+: > rf_ops
+manual ok
+check test "$rf_status:$(cat cfun)" = restored:1
+check test "$(wc -l < rf_ops)" = 2
+blocked=1
+: > rf_ops
+manual reselect_failed
+check test "$rf_status:$srv_rat" = rf_unverified:
+check test "$(wc -l < rf_ops)" = 4
+: > rf_ops
+manual reselect_failed
+check test ! -s rf_ops
+echo 1 > cfun
+blocked=0
+m01_rf_current(){ [ "$(cat cfun)" = 1 ]; }
+manual reselect_failed
+check test "$rf_status" = identity_changed
+check test "$(wc -l < rf_ops)" = 1
+echo 'RC4: no-op unlock, lost replies, bounded restoration, initial state and identity passed'

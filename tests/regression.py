@@ -25,6 +25,35 @@ with tempfile.TemporaryDirectory() as folder:
         sp.run([busybox,'ash','-c',code],cwd=wd,timeout=20,check=True)
     def slice_code(start,end):
         return dial[dial.index(start):dial.index(end,dial.index(start))]
+    init = (feed/'application/qmodem/files/etc/init.d/qmodem_init').read_text()
+    wrapper = (lib/'modem_scan.sh').read_text()
+    hotplug = (feed/'application/qmodem/files/etc/hotplug.d/usb/20-modem-usb').read_text()
+    (wd/'usb').write_text(hotplug.replace('/usr/share/qmodem/modem_scan.sh', 'request'))
+    (wd/'wrapper').write_text(wrapper.replace('/usr/bin/modem_scanc','client')
+        .replace('[ -x /etc/init.d/qmodem_init ]','true').replace('/etc/init.d/qmodem_init start','start'))
+    exercise(init.replace('. $IPKG_INSTROOT/lib/functions.sh','') + '''
+config_load(){ :; }
+config_get(){ eval "$1=$4"; }
+config_foreach(){ :; }
+_start_scand(){ echo daemon >> events; }
+_scan_usb(){ echo scan >> events; }
+start(){ start_service; }
+client(){ if [ -z "$miss" ]; then miss=1; return 2; fi; echo "$*" >> events; }
+sleep(){ :; }
+uci(){ echo 0; }
+logger(){ :; }
+request(){ echo "$2" >> slots; }
+for slot in usb1 usb12 2-1 2-1.3; do
+    ( DEVNUM=1 ACTION=add DEVPATH=/usb2/$slot; . ./usb; wait )
+done
+[ "$(cat slots)" = "2-1
+2-1.3" ] || exit 1
+for slot in 2-1 2-2; do ( set -- add "$slot" usb 8; . ./wrapper ) & done
+boot
+wait
+[ "$(grep -c '^scan$' events)" = 1 ] && [ "$(grep -c '^add .* usb 8$' events)" = 2 ] || exit 1
+echo 'RC4: root hubs skipped, recovery keeps add and avoids duplicate boot scans'
+''')
     helper = (overlay/'usr/share/qmodem/m01-cell.sh').read_text()
     (wd/'cell').write_text(helper.replace('/var/run/qmodem','.').replace('/var/lock','.'))
     exercise((repo/'tests/cell.sh').read_text())
