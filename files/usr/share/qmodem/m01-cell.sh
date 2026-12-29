@@ -191,13 +191,16 @@ m01_rf_cycle() {
 }
 m01_mismatch() {
     case "$srv_rat" in
-        LTE) return 0;;
-        NR|ENDC) [ "$action" = lock ] && ! m01_target_matched 1 "$pci" "$arfcn";;
+        LTE) [ -n "$srv_arfcn" ] && [ -n "$srv_pci" ];;
+        NR) [ "$action" = lock ] && [ -n "$srv_band" ] && [ -n "$srv_scs" ] &&
+            [ -n "$srv_pci" ] && [ -n "$srv_arfcn" ] &&
+            { [ "$srv_pci" != "$pci" ] || [ "$srv_arfcn" != "$arfcn" ]; };;
+
         *) return 1;;
     esac
 }
 m01_observe() {
-    local pref
+    local pref first
     m01_current && m01_read_serving || return 0
     [ "$auto_reselect" = 1 ] && [ "$saved" = 1 ] || return 0
     if [ "$action" = unlock ]; then
@@ -206,12 +209,16 @@ m01_observe() {
         [ "$rat" = 1 ] || return 0
     fi
     m01_mismatch || return 0
+    first="$srv_rat:$srv_arfcn:$srv_pci"
     sleep 1
     m01_current || { m01_reset_serving; return 1; }
     m01_read_serving && m01_mismatch || return 0
+    [ "$first" = "$srv_rat:$srv_arfcn:$srv_pci" ] || return 0
     rf_status=skipped
     pref=$(m01_tx 'AT+QNWPREFCFG="mode_pref"') && m01_ok "$pref" &&
         printf '%s\n' "$pref" | tr -d '\r "' | grep -qiE '^\+QNWPREFCFG:mode_pref,(AUTO|([A-Z0-9]+:)*NR5G(:[A-Z0-9]+)*)$' || return 0
+    pref=$(m01_tx 'AT+QNWPREFCFG="nr5g_disable_mode"') && m01_ok "$pref" &&
+        printf '%s\n' "$pref" | tr -d '\r "' | grep -qiE '^\+QNWPREFCFG:nr5g_disable_mode,(0|2)$' || return 0
     if m01_rf_cycle; then
         reselected=1
         if [ "$action" = unlock ]; then

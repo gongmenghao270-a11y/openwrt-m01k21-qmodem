@@ -52,10 +52,10 @@ with tempfile.TemporaryDirectory() as tmp:
     rc2 = {
         'usr/share/qmodem/modem_dial.sh': ['m01_cpin_is', 'm01_prepare_log', 'm01_sync_dns', 'network.pending', 'm01_ifup'],
         'usr/sbin/qmodem-settings': ['wait_for_cell', 'direct-degraded'],
-        'usr/share/qmodem/vendor/quectel.sh': ['nr_free', 'lte_free', 'auto_reselect', 'rf_status', 'serving_cell', 'boot_hook_bound'],
-        'usr/share/qmodem/m01-cell.sh': ['m01_parse_serving', 'm01_rf_cycle', 'camp_status'],
-        'usr/bin/m01k21-scan-5g': ['(exec </dev/null >/dev/null 2>&1; scan) &'],
-        js: ['boot_hook_saved', 'cancel_failed', 'nr_free', 'lte_free', 'mergeNrCells', 'evaluateLockMatch', 'auto_reselect', 'rf_unverified'],
+        'usr/share/qmodem/vendor/quectel.sh': ['nr_free', 'lte_free', 'auto_reselect', 'rf_status', 'serving_cell', 'boot_hook_bound', 'nr_job', 'identity_unknown'],
+        'usr/share/qmodem/m01-cell.sh': ['m01_parse_serving', 'm01_rf_cycle', 'camp_status', 'nr5g_disable_mode'],
+        'usr/bin/m01k21-scan-5g': ['validate_nr', '185', '(exec </dev/null >/dev/null 2>&1; scan) &'],
+        js: ['scsConflict', 'nr_job', 'cellRows', 'boot_hook_saved', 'cancel_failed', 'nr_free', 'lte_free', 'mergeNrCells', 'evaluateLockMatch', 'auto_reselect', 'rf_unverified'],
     }
     for name, markers in rc2.items():
         data = (root/name).read_text()

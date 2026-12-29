@@ -79,3 +79,57 @@ assert.equal(page.evaluateLockMatch(target,serving).state,'matched');
 for (const diff of [{band:'78'},{scs:'15'}])
     assert.equal(page.evaluateLockMatch(target,{...serving,...diff}).state,'mismatch');
 console.log('RC4: LTE after unlock, RF warnings and exact NR target passed');
+
+const nr = {rat:'NR',mode:'NR5G-SA',band:'41',pci:'969',arfcn:'504990',scs:'30',plmn:'460-00'};
+const snap = {NR:[{...nr,scs:'1',neighbourcell:'NR5G n41 (460-00/460-15)'}]};
+assert.equal(page.cellRows(snap,nr).NR.length,1);
+assert.equal(page.cellRows({}, {...nr,scs:'15',pci:0}).NR[0].scs,'0');
+assert.equal(page.cellRows({}, {...nr,scs:''}).NR[0].scs,'');
+const moved = page.cellRows(snap,{...nr,pci:'870',arfcn:'533070'});
+assert.deepEqual(Array.from(moved.NR.filter(c=>c.is_serving), c=>c.pci), ['870']);
+assert(!page.cellRows(snap,unlock.serving_cell).NR.some(c=>c.is_serving));
+const ids = {}, calls = [], timers = [];
+context.E = (tag, attrs, text) => {
+    const obj = {tag, attrs, text, style:{}, isConnected:true, children:[],
+        getClientRects:()=>[1], appendChild(child){this.children.push(child);}};
+    if (attrs && attrs.id) ids[attrs.id] = obj;
+    return obj;
+};
+context.dom = {content:(el, child)=>{el.children = [child];}};
+context.document = {hidden:false};
+context.clearTimeout = () => {};
+context.setTimeout = cb => timers.push(cb);
+let current = nr;
+context.qmodem = {getNeighborCell: async (id, mode) => {
+    calls.push(mode);
+    if (mode === 'start') return {neighborcell:{nr_scanning:true,nr_job:'123-10'}};
+    return {neighborcell:{...snap,nr_state:'ready',lockcell_status:{NR:'unlock'},serving_cell:current}};
+}};
+const tick = () => new Promise(resolve=>setImmediate(resolve));
+(async () => {
+    page.createNeighborCellTab({id:'test'});
+    await tick();
+    const fields = page.neighborCellInputs.test;
+    assert.equal(fields.status.rows[0].pci, '969');
+    assert.deepEqual(calls, ['status']);
+    current = {...nr, scs:'15'};
+    ids.scan_neighbor_test.attrs.click();
+    await tick();
+    timers.shift()();
+    await tick();
+    assert.deepEqual(calls,['status','start','poll:123-10']);
+    assert.equal(fields.status.rows.length,2);
+    assert(fields.status.rows.every(c => c.conflict));
+    const copy = c => page.createNeighborCellRow({id:'test'}, 'NR', c, 1).children[2].children[0];
+    assert(fields.status.rows.every(c => copy(c).disabled));
+    const lowBand = page.cellRows({}, {...nr,band:'28',pci:0,scs:'15',arfcn:'154570'}).NR[0];
+    copy(lowBand).attrs.click();
+    assert.equal(fields.pci.value,'0');
+    assert.equal(fields.scs.value,'0');
+    context.document.hidden = true;
+    timers.shift()();
+    await tick();
+    assert.equal(calls.length,3);
+    assert(!ids.scan_neighbor_test.disabled);
+    console.log('RC5: serving, SCS conflict, explicit scan, job polling and hidden tab passed');
+})().catch(e => {console.error(e); process.exitCode = 1;});

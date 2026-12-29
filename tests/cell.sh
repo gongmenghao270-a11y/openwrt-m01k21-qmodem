@@ -17,6 +17,7 @@ mode=0
 custom=''
 failure=0
 printf '%s\n' '+QENG: "servingcell","NOCONN","NR5G-SA","TDD", 460,00,3914D4014,969,720125,504990,41,12,-83,-12,22,1,-' > mock_serving
+disable_sa=0
 mode_pref_reply='+QNWPREFCFG: "mode_pref",LTE:NR5G'
 after_cfun1_serving=''
 m01_tx(){
@@ -36,6 +37,7 @@ m01_tx(){
             cat mock_serving;;
         'AT+QNWPREFCFG="mode_pref"')
             echo "$mode_pref_reply";;
+        'AT+QNWPREFCFG="nr5g_disable_mode"') echo "+QNWPREFCFG: \"nr5g_disable_mode\",$disable_sa";;
         'AT+CPIN?') echo '+CPIN: READY';;
         'AT+CFUN?') echo "+CFUN: $(cat cfun)";;
         AT+CFUN=4)
@@ -205,6 +207,18 @@ manual ok
 check test ! -s rf_ops
 check test "$reselected:$camp_status" = 0:matched
 
+# RC5: a different SCS alone, NSA or disabled SA must never cycle RF.
+echo "$sa_srv" | sed 's/,1,-$/,0,-/' > mock_serving
+manual ok
+check test ! -s rf_ops
+printf '%s\n' "$endc_srv" > mock_serving
+manual ok
+check test ! -s rf_ops
+printf '%s\n' "$lte_srv" > mock_serving
+disable_sa=1
+manual ok
+check test ! -s rf_ops
+disable_sa=0
 printf '%s\n' "$lte_srv" > mock_serving
 after_cfun1_serving="$sa_srv"
 : > rf_ops

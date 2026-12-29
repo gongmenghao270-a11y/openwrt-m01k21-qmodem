@@ -14,7 +14,7 @@ esac
 case "$SEC" in ''|*[!a-zA-Z0-9_]*) exit 2;; esac
 [ "$(uci -q get "qmodem.$SEC")" = modem-device ] || exit 2
 cache="/tmp/m01-scan-$SEC"
-busy() { echo "Busy: no confirmed free secondary port or another operation in progress" >&2; exit 2; }
+busy() { echo busy; exit 2; }
 
 MODEM_PATH="$(uci -q get "qmodem.${SEC}.path")"
 MODEM_PATH="${MODEM_PATH%/}"
@@ -64,12 +64,19 @@ is_safe_secondary_port() {
 at_port="$MAIN_PORT"
 token=$(m01_token "$SEC" 2>/dev/null) || busy
 if [ "$mode" = --poll ]; then
-    read -r epoch started < "$cache.epoch" || exit 2
-    now=$(cut -d. -f1 /proc/uptime)
-    [ "$epoch" = "$token" ] && [ $((now-started)) -le 120 ] || { echo expired; exit; }
-    cat "$cache.state" || exit 2
+    read -r state epoch job when sim < "$cache.state" || exit 1
+    if [ "$epoch" != "$token" ] || [ "$job" != "$3" ]; then echo expired; exit; fi
+    age=$(($(m01_uptime)-when))
+    if [ "$state" = running ]; then
+        [ "$age" -le 195 ] || state=timeout
+    elif [ "$age" -gt 120 ]; then
+        state=expired
+    fi
+    echo "$state"
     exit
 fi
+sim="$3"
+job="$$-$(m01_uptime)"
 exec 5>/var/lock/m01-cell.lock
 flock -n 5 || busy
 PORT=""
@@ -79,27 +86,80 @@ for cand in $VALID_PORTS; do
 done
 [ -n "$PORT" ] || busy
 publish() {
-    echo "$1" > "$cache.next" && mv -f "$cache.next" "$cache.state"
+    printf '%s %s %s %s %s\n' "$1" "$token" "$job" "$(m01_uptime)" "$sim" > "$cache.next" &&
+        mv -f "$cache.next" "$cache.state"
+}
+# tom_modem returns success for several negative AT terminals too.
+validate_nr() {
+    awk -F, '
+    { gsub(/[\r \t]/,"") }
+    NF==0 { next }
+    ok { fatal=1 }
+    $0=="OK" { ok=1; next }
+    $0=="AT+QSCAN=2,1" { next }
+    /ERROR|NO CARRIER|BUSY|FAILED|TIMEOUT/ { fatal=1; next }
+    /^\+QSCAN:/ {
+        if ($1!="+QSCAN:\"NR5G\"" || NF<13 ||
+            $2!~/^[0-9][0-9][0-9]$/ || $3!~/^[0-9][0-9][0-9]?$/ ||
+            $4!~/^[0-9]+$/ || $4+0>3279165 || $5!~/^[0-9]+$/ || $5+0>1007 ||
+            $6!~/^-?[0-9]+$/ || $7!~/^-?[0-9]+$/ || $9!~/^[0-4]$/ ||
+            $13!~/^[1-9][0-9]*$/ || $13+0>1024) { bad++; next }
+        sub(/^\+QSCAN:/,"+QSCAN: ")
+        print
+        good++
+        next
+    }
+    /^\+(C5GREG|CEREG|CREG|CGREG|CGEV|QIND|QNETDEVSTATUS|QCSQ|CSQ|QNWINFO):/ { next }
+    { fatal=1 }
+    END {
+        if (fatal || !ok || (bad && !good)) exit 1
+        if (!good) exit 3
+        if (bad) exit 4
+    }' "$1"
 }
 scan() {
-    trap 'rm -f "$cache.tmp" "$cache.running"' EXIT
+    trap 'rm -f "$cache.tmp" "$cache.valid" "$cache.running"' EXIT
     trap 'publish failed; exit 1' INT TERM
-    echo "$$" > "$cache.running"
     is_safe_secondary_port "$PORT" || { publish busy; return 2; }
-    if tom_modem -d "$PORT" -t 90 -o a -c 'AT+QSCAN=2,1' > "$cache.tmp" 2>/dev/null &&
-       grep -q '+QSCAN:.*NR5G' "$cache.tmp" &&
-       [ "$(m01_token "$SEC")" = "$token" ]; then
-        mv -f "$cache.tmp" "$cache.nr" && publish ready
-    else
-        publish empty
+    [ "$(m01_token "$SEC")" = "$token" ] || { publish expired; return 2; }
+    started=$(m01_uptime)
+    tom_modem -d "$PORT" -t 185 -o a -c 'AT+QSCAN=2,1' > "$cache.tmp" 2>/dev/null &
+    reader=$!
+    echo "$reader $started" > "$cache.running"
+    # Monotonic backstop if wall clock moves backwards during the AT read.
+    while kill -0 "$reader" 2>/dev/null; do
+        if [ "$(($(m01_uptime)-started))" -ge 190 ]; then
+            kill -KILL "$reader" 2>/dev/null
+            break
+        fi
+        sleep 1
+    done
+    rc=0
+    wait "$reader" || rc=$?
+    state=failed
+    if [ "$(m01_token "$SEC")" != "$token" ]; then
+        state=expired
+    elif [ "$rc" = 2 ] || [ "$(($(m01_uptime)-started))" -ge 185 ]; then
+        [ "$rc" = 0 ] || state=timeout
     fi
+    if [ "$rc" = 0 ] && [ "$state" != expired ]; then
+        valid=0
+        validate_nr "$cache.tmp" > "$cache.valid" || valid=$?
+        case "$valid" in
+            0|4) if mv -f "$cache.valid" "$cache.nr"; then
+                     state=ready
+                     [ "$valid" = 0 ] || state=partial
+                 fi;;
+            3) state=empty;;
+        esac
+    fi
+    publish "$state"
 }
-publish running || exit 2
-printf '%s %s\n' "$token" "$(cut -d. -f1 /proc/uptime)" > "$cache.epoch" || exit 2
+publish running || exit 1
 if [ "$mode" = --start ]; then
     (exec </dev/null >/dev/null 2>&1; scan) &
-    echo running
+    echo "running $job"
 else
     scan
-    cat "$cache.state"
+    cut -d' ' -f1 "$cache.state"
 fi

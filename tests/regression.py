@@ -225,10 +225,51 @@ for pair in '2 3' '3 2' '3 4' '2 4'; do
 done
 echo 'scan: four port pairs and busy cases passed'
 ''')
+    exercise(scan[scan.index('validate_nr()'):scan.index('\nscan()')] + r'''
+row='+QSCAN: "NR5G",460,00,723360,0,-96,-11,25,1,39089400A,720125,273,79,252,0,-'
+verify() {
+    printf '%b\r\n' "$2" > reply
+    rc=0
+    validate_nr reply > rows || rc=$?
+    [ "$rc" = "$1" ] || { echo "invalid QSCAN classification $rc for $2"; exit 1; }
+}
+verify 0 "$row\r\nOK"
+verify 3 OK
+verify 4 "$row\n+QSCAN: truncated\nOK"
+verify 1 "+QSCAN: truncated\nOK"
+verify 1 "$row"
+for err in 'ERROR' '+CME ERROR: 3' '+CMS ERROR: 500' 'NO CARRIER' 'OKAY' 'OK\nOK'; do
+    verify 1 "$row\n$err"
+done
+echo 'RC5: terminal lines, malformed rows and PCI zero passed'
+''')
+    # Monotonic lifetime, generation and per-request isolation.
+    poll = scan[scan.index('if [ "$mode" = --poll ]; then'):scan.index('sim="$3"')]
+    exercise(r'''
+cache=./simscan
+mode=--poll
+token=device
+m01_uptime(){ echo 250; }
+poll() (
+''' + poll + r'''
+)
+check_poll() {
+    echo "$1" > "$cache.state"
+    [ "$(poll --poll sim job)" = "$2" ] || exit 1
+}
+check_poll 'running device job 100 hash' running
+check_poll 'running device job 20 hash' timeout
+check_poll 'ready device job 240 hash' ready
+check_poll 'ready device job 100 hash' expired
+check_poll 'ready old job 240 hash' expired
+check_poll 'ready device previous 240 hash' expired
+echo 'RC5: long scan, timeout, USB identity, job and cache lifetime passed'
+''')
     # RC3: Verify command substitution returns immediately on --start while background scan holds FD 5 lock.
     start_block = scan[scan.index('if [ "$mode" = --start ]; then'):]
     exercise(r'''
 mode=--start
+job=test
 scan(){ sleep 2; }
 exec 5>./scan.lock
 flock -n 5 || exit 1
@@ -237,7 +278,7 @@ out=$(
 ''' + start_block + r'''
 )
 t1=$(date +%s)
-[ "$out" = running ] || exit 1
+[ "$out" = "running test" ] || exit 1
 [ $((t1 - t0)) -le 1 ] || { echo "command substitution blocked for $((t1 - t0))s" >&2; exit 1; }
 exec 5>&-
 if flock -n ./scan.lock -c true 2>/dev/null; then

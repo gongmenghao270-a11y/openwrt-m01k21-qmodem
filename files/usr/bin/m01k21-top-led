@@ -31,8 +31,9 @@ get_uptime_sec() {
 update_cellular_leds() {
     for running in /tmp/m01-scan-*.running; do
         [ -f "$running" ] || continue
-        age=$(($(date +%s) - $(stat -c %Y "$running" 2>/dev/null || echo 0)))
-        [ "$age" -lt 100 ] && [ "$age" -ge 0 ] && return
+        read -r reader started < "$running" || continue
+        age=$(($(get_uptime_sec)-started))
+        [ "$age" -lt 195 ] && [ "$age" -ge 0 ] && kill -0 "$reader" 2>/dev/null && return
     done
     local sec json mode rsrp now
     sec="$(uci show qmodem 2>/dev/null | sed -n 's/^qmodem\.\([^.=]*\)=modem-device$/\1/p' | head -n 1)"
