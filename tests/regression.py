@@ -57,6 +57,9 @@ echo 'RC4: root hubs skipped, recovery keeps add and avoids duplicate boot scans
     helper = (overlay/'usr/share/qmodem/m01-cell.sh').read_text()
     (wd/'cell').write_text(helper.replace('/var/run/qmodem','.').replace('/var/lock','.'))
     exercise((repo/'tests/cell.sh').read_text())
+    live = (overlay/'usr/share/qmodem/m01-live.sh').read_text()
+    (wd/'live').write_text(live.replace('/var/run/qmodem','.').replace('/var/lock','.'))
+    exercise((repo/'tests/live.sh').read_text())
     pin = slice_code('m01_pin_iccid()', 'get_platform_suggest_pdp_index()')
     exercise('. ./cell\n'+pin.replace('/etc/qmodem','./sim').replace('/var/lock','.')+r'''
 sleep(){ :; }; sync(){ :; }; m_debug(){ :; }

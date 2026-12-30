@@ -55,7 +55,8 @@ with tempfile.TemporaryDirectory() as tmp:
         'usr/share/qmodem/vendor/quectel.sh': ['nr_free', 'lte_free', 'auto_reselect', 'rf_status', 'serving_cell', 'boot_hook_bound', 'nr_job', 'identity_unknown'],
         'usr/share/qmodem/m01-cell.sh': ['m01_parse_serving', 'm01_rf_cycle', 'camp_status', 'nr5g_disable_mode'],
         'usr/bin/m01k21-scan-5g': ['validate_nr', '185', '(exec </dev/null >/dev/null 2>&1; scan) &'],
-        js: ['scsConflict', 'nr_job', 'cellRows', 'boot_hook_saved', 'cancel_failed', 'nr_free', 'lte_free', 'mergeNrCells', 'evaluateLockMatch', 'auto_reselect', 'rf_unverified'],
+        'usr/share/qmodem/m01-live.sh': ['m01_expire_live', 'nr5g_meas_info'],
+        js: ['liveRows', 'scsConflict', 'nr_job', 'cellRows', 'boot_hook_saved', 'cancel_failed', 'nr_free', 'lte_free', 'mergeNrCells', 'evaluateLockMatch', 'auto_reselect', 'rf_unverified'],
     }
     for name, markers in rc2.items():
         data = (root/name).read_text()

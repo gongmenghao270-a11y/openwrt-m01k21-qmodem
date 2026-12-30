@@ -336,7 +336,9 @@ m01_boot_locked() {
         if [ "$current" != free ]; then
             [ "$(m01_policy "$section")" = check ] || return 1
             m01_custom "$section" && return 1
+            logger -t m01-cell "boot section=$section residual NR lock detected" || :
             m01_set_verify common/5g 0 3 || return 1
+            logger -t m01-cell "boot section=$section NR unlock verified" || :
         fi
     fi
     printf '%s\n' "$token" > "$stamp.ok"
