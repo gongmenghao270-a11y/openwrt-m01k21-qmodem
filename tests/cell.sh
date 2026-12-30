@@ -276,3 +276,66 @@ manual reselect_failed
 check test "$rf_status" = identity_changed
 check test "$(wc -l < rf_ops)" = 1
 echo 'RC4: no-op unlock, lost replies, bounded restoration, initial state and identity passed'
+
+# RC7: zero-overhead cell_info serving tap, SIM-isolated ledger across USB re-enumeration, 64-cap and 15s cooldown
+m01_rf_current(){ m01_current && [ "$at_port" = /dev/ttyUSB2 ]; }
+epoch=20 iccid=12345678901234567890
+: > history
+n79_srv='+QENG: "servingcell","NOCONN","NR5G-SA","TDD", 460,00,39089400A,577,720125,723360,79,12,-92,-11,16,1,-'
+m01_tap_serving sim "$(printf '%s\nOK\n' "$n79_srv")"
+m01_tap_serving sim "$(printf '%s\nOK\n' "$sa_srv")"
+check test "$(grep -c '^AT+QCCID$' history)" = 1
+sim_a=$(m01_sim_fast sim 460-00)
+check test "$(grep -c '^AT+QCCID$' history)" = 1
+lf_a=$(m01_ledger_file sim "$sim_a")
+check test "$(wc -l < "$lf_a")" = 2
+
+# USB re-enumeration (epoch 20 -> 21) on same SIM A keeps ledger intact!
+epoch=21
+m01_tap_serving sim "$(printf '%s\nOK\n' "$sa_srv")"
+check test "$(wc -l < "$lf_a")" = 2
+
+# QSCAN multi-PLMN merge, PCI 0, serving ground-truth priority & conflict flag
+cat > mock_qscan.nr <<'EOF'
++QSCAN: "NR5G",460,00,504990,809,-83,-11,37,1,240F93027,72F070,162,41,256,2,-
++QSCAN: "NR5G",460,15,504990,809,-83,-11,37,1,240F93027,72F070,162,41,256,2,-
++QSCAN: "NR5G",460,00,154570,0,-94,-11,26,0,24A996002,720125,160,28,69,2,-
++QSCAN: "NR5G",460,00,504990,969,-82,-11,39,0,3914D4014,720125,273,41,30,6,-
+EOF
+m01_record_qscan_file sim "$sim_a" mock_qscan.nr
+grep -Fq "$(printf '504990\t809\t41\t1\t460-00/460-15\tqscan')" "$lf_a"
+grep -Fq "$(printf '154570\t0\t28\t0\t460-00\tqscan')" "$lf_a"
+# 969 was serving with scs=1, conflicting qscan scs=0 marks conflict=1 while preserving serving band/scs
+grep -Fq "$(printf '504990\t969\t41\t1\t460-00\tserving')" "$lf_a"
+awk -F'\t' '$1=="504990" && $2=="969" { exit ($8 != 1) }' "$lf_a"
+# Subsequent real SA camp on 969 clears conflict back to 0
+m01_uptime(){ echo 200; }
+m01_tap_serving sim "$(printf '%s\nOK\n' "$sa_srv")"
+awk -F'\t' '$1=="504990" && $2=="969" { exit ($8 != 0) }' "$lf_a"
+
+# SIM hot-swap via SEARCH invalidates cache and isolates SIM B ledger
+m01_tap_serving sim "$(printf '+QENG: "servingcell","SEARCH"\nOK\n')"
+iccid=88888888888888888888
+u_srv='+QENG: "servingcell","NOCONN","NR5G-SA","TDD", 460,01,123456789,822,111111,627264,78,12,-78,-10,24,1,-'
+m01_tap_serving sim "$(printf '%s\nOK\n' "$u_srv")"
+sim_b=$(m01_sim_fast sim 460-01)
+lf_b=$(m01_ledger_file sim "$sim_b")
+check test "$lf_a" != "$lf_b"
+check test "$(wc -l < "$lf_b")" = 1
+check test -f "$lf_a"
+
+# 15s cooldown check: <15s triggers cooldown, >=15s permits reselect
+echo 1 > cfun
+lost_close=0 lost_open=0 blocked=0
+now_val=300
+m01_uptime(){ echo "$now_val"; }
+printf '290 slot:21\n' > ./m01-sim.rf
+action=lock rat=1 scs=1 pci=809 arfcn=504990 band=41 en_boot_hook=0 auto_reselect=1 nr=809,504990,30,41
+printf '%s\n' "$lte_srv" > mock_serving
+manual ok
+check test "$rf_status:$reselected" = cooldown:0
+now_val=306
+after_cfun1_serving='+QENG: "servingcell","NOCONN","NR5G-SA","TDD", 460,00,3914D4015,809,720125,504990,41,12,-85,-11,20,1,-'
+manual ok
+check test "$rf_status:$reselected:$camp_status" = restored:1:matched
+echo 'RC7: SIM-scoped ledger, zero-AT tap, multi-PLMN merge, conflict resolution and 15s cooldown passed'

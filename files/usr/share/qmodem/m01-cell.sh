@@ -170,7 +170,7 @@ m01_rf_cycle() {
         printf '%s\n' "$raw" | tr -d '\r' | grep -qE '^\+CPIN: *READY *$' || return 1
     now=$(m01_uptime) || return 1
     if [ "$action" != reselect ] && [ -s "$stamp.rf" ] &&
-       read -r last old < "$stamp.rf" && [ "$old" = "$token" ] && [ "$((now-last))" -lt 60 ]; then
+       read -r last old < "$stamp.rf" && [ "$old" = "$token" ] && [ "$((now-last))" -lt 15 ]; then
         rf_status=cooldown
         return 1
     fi
@@ -250,6 +250,217 @@ m01_sim() {
     case "$id" in ''|*[!0-9]*) return 1;; esac
     id=$(printf '%s' "$id" | sha256sum | awk '{print $1}')
     [ "${#id}" = 64 ] && printf '%s\n' "$id"
+}
+m01_sim_invalidate() {
+    case "$1" in ''|*[!a-zA-Z0-9_]*) return 0;; esac
+    rm -f "/var/run/qmodem/m01-$1.sim" 2>/dev/null || :
+}
+m01_sim_save() {
+    local sec="$1" sim="$2" plmn="$3" tok
+    case "$sec" in ''|*[!a-zA-Z0-9_]*) return 0;; esac
+    case "$sim" in ''|*[!0-9a-f]*) return 0;; esac
+    [ "${#sim}" = 64 ] || return 0
+    tok=$(m01_token "$sec" 2>/dev/null) || return 0
+    mkdir -p /var/run/qmodem 2>/dev/null || return 0
+    printf '%s %s %s\n' "$tok" "$sim" "$plmn" > "/var/run/qmodem/m01-$sec.sim.tmp" 2>/dev/null &&
+        mv -f "/var/run/qmodem/m01-$sec.sim.tmp" "/var/run/qmodem/m01-$sec.sim" 2>/dev/null || :
+}
+m01_sim_refresh() {
+    local sec="$1" plmn="$2" sim
+    sim=$(m01_sim) || return 1
+    m01_sim_save "$sec" "$sim" "$plmn"
+    printf '%s\n' "$sim"
+}
+m01_sim_fast() {
+    local sec="$1" plmn="$2" tok saved_tok saved_sim saved_plmn
+    case "$sec" in ''|*[!a-zA-Z0-9_]*) return 1;; esac
+    tok=$(m01_token "$sec" 2>/dev/null) || return 1
+    if [ -r "/var/run/qmodem/m01-$sec.sim" ] &&
+       read -r saved_tok saved_sim saved_plmn < "/var/run/qmodem/m01-$sec.sim" &&
+       [ "$saved_tok" = "$tok" ] && [ "${#saved_sim}" = 64 ]; then
+        if [ -z "$plmn" ] || [ -z "$saved_plmn" ] || [ "$plmn" = "$saved_plmn" ]; then
+            if [ -n "$plmn" ] && [ -z "$saved_plmn" ]; then
+                m01_sim_save "$sec" "$saved_sim" "$plmn"
+            fi
+            printf '%s\n' "$saved_sim"
+            return 0
+        fi
+    fi
+    m01_sim_refresh "$sec" "$plmn"
+}
+m01_ledger_file() {
+    local sec="$1" sim="$2" tag
+    case "$sec" in ''|*[!a-zA-Z0-9_]*) return 1;; esac
+    case "$sim" in ''|*[!0-9a-f]*) return 1;; esac
+    [ "${#sim}" = 64 ] || return 1
+    tag=$(printf '%.16s' "$sim")
+    [ "${#tag}" = 16 ] || return 1
+    printf '/var/run/qmodem/m01-ledger-%s-%s.tsv\n' "$sec" "$tag"
+}
+m01_ledger_upsert() (
+    local sec="$1" sim="$2" file now existing oldest count rc=0
+    file=$(m01_ledger_file "$sec" "$sim") || exit 1
+    now=$(m01_uptime 2>/dev/null)
+    case "$now" in ''|*[!0-9]*) now=0;; esac
+    umask 077
+    mkdir -p /var/lock /var/run/qmodem 2>/dev/null || exit 1
+    exec 7>/var/lock/m01-ledger.lock
+    flock -n 7 || exit 0
+    if [ ! -f "$file" ]; then
+        existing=$(ls -1tr /var/run/qmodem/m01-ledger-"$sec"-*.tsv 2>/dev/null || :)
+        count=$(printf '%s\n' "$existing" | sed '/^$/d' | wc -l)
+        if [ "${count:-0}" -ge 4 ]; then
+            oldest=$(printf '%s\n' "$existing" | sed -n '1p')
+            [ -z "$oldest" ] || rm -f "$oldest" 2>/dev/null || :
+        fi
+    fi
+    awk -v file="$file" -v now="$now" '
+    function scs_code(v) {
+        if (v=="0" || v=="15") return "0"
+        if (v=="1" || v=="30") return "1"
+        if (v=="2" || v=="60") return "2"
+        if (v=="3" || v=="120") return "3"
+        if (v=="4" || v=="240") return "4"
+        return ""
+    }
+    function merge_plmn(a, b,    na, nb, i, j, pa, pb, out, seen_p) {
+        out = ""
+        na = split(a, pa, "/")
+        for (i = 1; i <= na; i++) {
+            if (pa[i] ~ /^[0-9][0-9][0-9]-[0-9][0-9][0-9]?$/ && !seen_p[pa[i]]++)
+                out = (out == "" ? pa[i] : out "/" pa[i])
+        }
+        nb = split(b, pb, "/")
+        for (j = 1; j <= nb; j++) {
+            if (pb[j] ~ /^[0-9][0-9][0-9]-[0-9][0-9][0-9]?$/ && !seen_p[pb[j]]++)
+                out = (out == "" ? pb[j] : out "/" pb[j])
+        }
+        return out
+    }
+    BEGIN {
+        dirty = 0; n_keys = 0
+        while ((getline line < file) > 0) {
+            sub(/\r$/, "", line)
+            if (split(line, f, "\t") < 8) continue
+            k = f[1] ":" f[2]
+            if (!(k in idx)) { keys[++n_keys] = k; idx[k] = n_keys }
+            arfcn[k]=f[1]; pci[k]=f[2]; band[k]=f[3]; scs[k]=f[4]
+            plmn[k]=f[5]; src[k]=f[6]; upd[k]=f[7]+0; conf[k]=f[8]+0
+        }
+        close(file)
+    }
+    {
+        sub(/\r$/, "")
+        if (split($0, x, "|") < 5) next
+        isrc = x[1]; ia = x[2]; ip = x[3]; ib = x[4]; is = scs_code(x[5]); ipl = x[6]
+        if (isrc != "serving" && isrc != "qscan") next
+        if (ia !~ /^[0-9]+$/ || ia+0 < 1 || ia+0 > 3279165) next
+        if (ip !~ /^[0-9]+$/ || ip+0 > 1007) next
+        if (ib !~ /^[0-9]+$/ || ib+0 < 1 || ib+0 > 1024) next
+        if (is == "") next
+        k = ia ":" ip
+        if (!(k in b_seen)) {
+            b_seen[k] = 1; b_order[++n_batch] = k
+            b_src[k] = isrc; b_a[k] = ia; b_p[k] = ip; b_b[k] = ib; b_s[k] = is
+            b_pl[k] = merge_plmn("", ipl); b_conf[k] = 0
+        } else {
+            b_pl[k] = merge_plmn(b_pl[k], ipl)
+            if (isrc == "serving") {
+                b_src[k] = "serving"; b_b[k] = ib; b_s[k] = is; b_conf[k] = 0
+            } else if (b_src[k] != "serving" && (b_b[k] != ib || b_s[k] != is)) {
+                b_conf[k] = 1
+            }
+        }
+    }
+    END {
+        for (bi = 1; bi <= n_batch; bi++) {
+            k = b_order[bi]
+            if (!(k in idx)) {
+                keys[++n_keys] = k; idx[k] = n_keys
+                arfcn[k] = b_a[k]; pci[k] = b_p[k]; band[k] = b_b[k]; scs[k] = b_s[k]
+                plmn[k] = b_pl[k]; src[k] = b_src[k]; upd[k] = now; conf[k] = b_conf[k]
+                dirty = 1
+                continue
+            }
+            merged_p = merge_plmn(plmn[k], b_pl[k])
+            if (b_src[k] == "serving" && !b_conf[k]) {
+                if (band[k] != b_b[k] || scs[k] != b_s[k] || plmn[k] != merged_p ||
+                    src[k] != "serving" || conf[k] != 0 || (now - upd[k]) >= 60) {
+                    band[k] = b_b[k]; scs[k] = b_s[k]; plmn[k] = merged_p
+                    src[k] = "serving"; conf[k] = 0; upd[k] = now; dirty = 1
+                }
+            } else {
+                new_conf = b_conf[k]
+                if (!new_conf && src[k] == "serving" && (band[k] != b_b[k] || scs[k] != b_s[k]))
+                    new_conf = 1
+                new_src = (src[k] == "serving" ? "serving" : "qscan")
+                new_b = (new_conf && src[k] == "serving") ? band[k] : b_b[k]
+                new_s = (new_conf && src[k] == "serving") ? scs[k] : b_s[k]
+                if (band[k] != new_b || scs[k] != new_s || plmn[k] != merged_p ||
+                    src[k] != new_src || conf[k] != new_conf || (now - upd[k]) >= 60) {
+                    band[k] = new_b; scs[k] = new_s; plmn[k] = merged_p
+                    src[k] = new_src; conf[k] = new_conf; upd[k] = now; dirty = 1
+                }
+            }
+        }
+        if (!dirty) exit 0
+        while (n_keys > 64) {
+            min_i = 1
+            for (i = 2; i <= n_keys; i++) {
+                k1 = keys[i]; km = keys[min_i]
+                p1 = (src[k1] == "serving" ? 1 : 0); pm = (src[km] == "serving" ? 1 : 0)
+                if (p1 < pm || (p1 == pm && upd[k1] < upd[km])) min_i = i
+            }
+            drop_k = keys[min_i]
+            delete idx[drop_k]
+            for (i = min_i; i < n_keys; i++) keys[i] = keys[i + 1]
+            n_keys--
+        }
+        tmp = file ".tmp"
+        for (i = 1; i <= n_keys; i++) {
+            k = keys[i]
+            printf "%s\t%s\t%s\t%s\t%s\t%s\t%d\t%d\n", arfcn[k], pci[k], band[k], scs[k], plmn[k], src[k], upd[k], conf[k] > tmp
+        }
+        close(tmp)
+        exit 9
+    }' || rc=$?
+    if [ "$rc" = 9 ] && [ -f "$file.tmp" ]; then
+        mv -f "$file.tmp" "$file" 2>/dev/null || rm -f "$file.tmp" 2>/dev/null || :
+    fi
+    exit 0
+)
+m01_record_sa_vars() {
+    local sec="$1" sim="$2"
+    [ "$srv_rat" = NR ] || return 0
+    [ "$srv_rsrp" = -140 ] && [ "$srv_rsrq" = -40 ] && return 0
+    [ -n "$srv_arfcn" ] && [ -n "$srv_pci" ] && [ -n "$srv_band" ] && [ -n "$srv_scs" ] || return 0
+    printf 'serving|%s|%s|%s|%s|%s\n' "$srv_arfcn" "$srv_pci" "$srv_band" "$srv_scs" "$srv_plmn" |
+        m01_ledger_upsert "$sec" "$sim"
+}
+m01_tap_serving() (
+    local sec="$1" raw="$2" parsed IFS srv_rat srv_mode srv_band srv_arfcn srv_pci srv_scs srv_rsrp srv_rsrq srv_sinr srv_plmn sim
+    parsed=$(m01_parse_serving "$raw") || exit 0
+    IFS='|' read -r srv_rat srv_mode srv_band srv_arfcn srv_pci srv_scs srv_rsrp srv_rsrq srv_sinr srv_plmn <<EOF
+$parsed
+EOF
+    if [ "$srv_rat" = SEARCH ]; then
+        m01_sim_invalidate "$sec"
+        exit 0
+    fi
+    [ "$srv_rat" = NR ] || exit 0
+    [ "$srv_rsrp" = -140 ] && [ "$srv_rsrq" = -40 ] && exit 0
+    sim=$(m01_sim_fast "$sec" "$srv_plmn") || exit 0
+    m01_record_sa_vars "$sec" "$sim"
+)
+m01_record_qscan_file() {
+    local sec="$1" sim="$2" nr_file="$3"
+    [ -s "$nr_file" ] || return 0
+    awk -F, '
+    /^\+QSCAN: *"NR5G"/ {
+        gsub(/[\r \t"]/, "")
+        sub(/^\+QSCAN:/, "")
+        if (NF >= 13) printf "qscan|%s|%s|%s|%s|%s-%s\n", $4, $5, $13, $9, $2, $3
+    }' "$nr_file" | m01_ledger_upsert "$sec" "$sim"
 }
 m01_token() {
     local path real bus dev port
@@ -433,6 +644,10 @@ m01_manual() {
         verified=1
         saved=1
         m01_wait_target any_nr "" "" 6 || :
+        if [ "$srv_rat" = NR ]; then
+            sim=$(m01_sim_fast "$section" "$srv_plmn" 2>/dev/null) || sim=""
+            [ -z "$sim" ] || m01_record_sa_vars "$section" "$sim" || :
+        fi
         case "$srv_rat" in
             NR|ENDC) camp_status=nr_camped;;
             LTE) camp_status=fallback_lte;;
@@ -528,6 +743,10 @@ m01_manual() {
         fi
     fi
     m01_current || { m01_reset_serving; camp_status=unknown; lock_status=state_failed; return 1; }
+    if [ "$srv_rat" = NR ]; then
+        [ -n "$sim" ] || sim=$(m01_sim_fast "$section" "$srv_plmn" 2>/dev/null) || sim=""
+        [ -z "$sim" ] || m01_record_sa_vars "$section" "$sim" || :
+    fi
     printf '%s\n' "$token" > "$stamp.ok" || { lock_status=state_failed; return 1; }
     [ "$saved" = 1 ] || { lock_status=policy_preserved; return 1; }
     lock_status=ok

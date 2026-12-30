@@ -147,4 +147,62 @@ const tick = () => new Promise(resolve=>setImmediate(resolve));
     assert.equal(calls.length,4);
     console.log('RC6: live view resumes without QSCAN');
     console.log('RC5: serving, SCS conflict, explicit scan, job polling and hidden tab passed');
+
+    // RC7: Minimalist 5-tier parameter completion, ledger persistence, busy preservation, 2s warmup & unverified boot-hook guard
+    const liveData = page.liveRows({}, {NR:[{arfcn:'504990',pci:'809',rsrp:'-87',rsrq:'-12'},{arfcn:'533070',pci:'910',rsrp:'-95',rsrq:'-14'}]}, nr);
+    const enriched = page.cellRows(liveData, nr, [
+        {arfcn:'723360',pci:'577',band:'79',scs:'1',plmn:'460-00',source:'serving',age:300,conflict:false}
+    ]);
+    assert.equal(enriched.NR.length, 4);
+    const row809 = enriched.NR.find(c => c.pci === '809');
+    const row910 = enriched.NR.find(c => c.pci === '910');
+    const row577 = enriched.NR.find(c => c.pci === '577');
+    assert.equal(row809.band, '41');
+    assert.equal(row809.scs, '1');
+    assert.equal(row809.source, 'inferred');
+    assert(row809.neighbourcell.includes('同频补齐'));
+    assert(!copy(row809).disabled);
+    assert(page.isUnverifiedInferred(enriched.NR, {band:'41',arfcn:'504990',pci:'809',scs:'1'}));
+
+    assert(!row910.band && !row910.scs);
+    assert.equal(row910.source, 'partial');
+    assert(!copy(row910).disabled);
+
+    assert.equal(row577.band, '79');
+    assert.equal(row577.is_history, '1');
+    assert(!row577.rsrp);
+    assert(!copy(row577).disabled);
+
+    // Once 809 enters ledger via real camp/qscan, it upgrades from inferred to verified
+    const upgraded = page.cellRows(liveData, nr, [
+        {arfcn:'504990',pci:'809',band:'41',scs:'1',plmn:'460-00/460-15',source:'serving',age:10,conflict:false}
+    ]);
+    const up809 = upgraded.NR.find(c => c.pci === '809');
+    assert.equal(up809.source, 'serving');
+    assert(up809.neighbourcell.includes('460-00/460-15'));
+    assert(!page.isUnverifiedInferred(upgraded.NR, {band:'41',arfcn:'504990',pci:'809',scs:'1'}));
+
+    // Default autoReselect ON and preserved across actions; cooldown notice says 15s
+    assert.equal(ids.auto_reselect_lockcell_test.attrs.checked, true);
+    notices.length = 0;
+    page.showCellResult({result:{rf_status:'cooldown'}}, 'lock');
+    assert(notices.some(n => String(n.message && (n.message.text || n.message.attrs || n.message)).includes('15 秒')));
+
+    // Transient busy must NOT clear existing rows/snapshot; warming schedules 2s retry
+    current = nr;
+    let mockReply = {neighborcell:{live_state:'warming',lockcell_status:{NR:'unlock'},serving_cell:nr,ledger:[{arfcn:'723360',pci:'577',band:'79',scs:'1',plmn:'460-00',source:'serving',age:20,conflict:false}],sim_tag:'0123456789abcdef'}};
+    context.qmodem.getNeighborCell = async () => mockReply;
+    fields.status.nextTickAt = 0;
+    pulse();
+    await tick();
+    assert(fields.status.hasData);
+    assert(fields.status.nextTickAt - Date.now() <= 2500);
+    const savedRowsCount = fields.status.rows.length;
+    assert(savedRowsCount >= 2);
+    mockReply = {neighborcell:{live_state:'busy'}};
+    fields.status.nextTickAt = 0;
+    pulse();
+    await tick();
+    assert.equal(fields.status.rows.length, savedRowsCount);
+    console.log('RC7: 5-tier completion, ledger history, busy preservation, 2s warmup and minimalist copy passed');
 })().catch(e => {console.error(e); process.exitCode = 1;});
