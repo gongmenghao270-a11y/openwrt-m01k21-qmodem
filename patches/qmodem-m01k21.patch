@@ -133,7 +133,7 @@ index eb9d532..ff09cdc 100755
              sim_status="MT is waiting network personalization password to be given" 
              sim_state_code=9
 diff --git a/application/qmodem/files/usr/share/qmodem/modem_dial.sh b/application/qmodem/files/usr/share/qmodem/modem_dial.sh
-index 307b6ca..aa99fad 100755
+index 307b6ca..39bc70f 100755
 --- a/application/qmodem/files/usr/share/qmodem/modem_dial.sh
 +++ b/application/qmodem/files/usr/share/qmodem/modem_dial.sh
 @@ -128,7 +128,7 @@ bridge_name_in_use()
@@ -287,7 +287,7 @@ index 307b6ca..aa99fad 100755
          bridge_network_dirty=1
          m_debug "delete bridge management interface $management_section"
      fi
-@@ -427,30 +427,79 @@ EOF
+@@ -427,30 +427,78 @@ EOF
      esac
  }
  
@@ -317,8 +317,8 @@ index 307b6ca..aa99fad 100755
 +    for query in AT+QCCID AT+ICCID; do
 +        raw=$(cmd_dial_command "$at_port" "$query" 2>/dev/null) || continue
 +        [ "$(m01_response_status "$raw")" = ok ] || continue
-+        id=$(printf '%s\n' "$raw" | tr -d '\r' | sed -nE 's/^[[:space:]]*\+ICCID:[[:space:]]*"?([0-9]{18,22}[Ff]?)"?[[:space:]]*$/\1/p; s/^[[:space:]]*\+QCCID:[[:space:]]*"?([0-9]{18,22}[Ff]?)"?[[:space:]]*$/\1/p' | sed 's/[Ff]$//')
-+        case "$id" in ''|*[!0-9]*) continue;; esac
++        id=$(printf '%s\n' "$raw" | tr -d '\r' | tr 'a-f' 'A-F' | sed -nE 's/^[[:space:]]*\+ICCID:[[:space:]]*"?([0-9A-F]{18,22})"?[[:space:]]*$/\1/p; s/^[[:space:]]*\+QCCID:[[:space:]]*"?([0-9A-F]{18,22})"?[[:space:]]*$/\1/p')
++        id=$(m01_norm_iccid "$id") || continue
 +        printf '%s\n' "$id"
 +        return 0
 +    done
@@ -357,8 +357,7 @@ index 307b6ca..aa99fad 100755
 +        2) config_get bound "$modem_config" pincode2_iccid ;;
 +        *) return 1 ;;
 +    esac
-+    bound=$(printf '%s' "$bound" | sed 's/[Ff]$//')
-+    [ -n "$bound" ] || return 1
++    bound=$(m01_norm_iccid "$bound") || return 1
 +    sim_iccid=$(m01_pin_iccid) && [ "$sim_iccid" = "$bound" ] || return 1
 +    tag=$(printf '%s' "$sim_iccid" | sha256sum | awk '{print $1}')
 +    [ "${#tag}" = 64 ] || return 1
@@ -387,7 +386,7 @@ index 307b6ca..aa99fad 100755
  get_platform_suggest_pdp_index()
  {
      case $manufacturer in
-@@ -546,7 +595,6 @@ update_config()
+@@ -546,7 +594,6 @@ update_config()
          [ -z "$username" ] && config_get username $modem_config username
          [ -z "$password" ] && config_get password $modem_config password
          [ -z "$auth" ] && config_get auth $modem_config auth
@@ -395,7 +394,7 @@ index 307b6ca..aa99fad 100755
          ;;
          *)
              config_get apn $modem_config apn
-@@ -567,6 +615,18 @@ update_config()
+@@ -567,6 +614,18 @@ update_config()
      fi
  }
  
@@ -414,7 +413,7 @@ index 307b6ca..aa99fad 100755
  check_dial_prepare()
  {
      sim_fullfill=0
-@@ -586,18 +646,18 @@ check_dial_prepare()
+@@ -586,18 +645,18 @@ check_dial_prepare()
      }
      case $sim_state_code in
          "0")
@@ -438,7 +437,7 @@ index 307b6ca..aa99fad 100755
              ;;
      esac
      
-@@ -693,18 +753,18 @@ append_to_fw_zone()
+@@ -693,18 +752,18 @@ append_to_fw_zone()
          ''|*[!0-9]*) fw_zone_path="firewall.${fw_zone}" ;;
          *) fw_zone_path="firewall.@zone[${fw_zone}]" ;;
      esac
@@ -461,7 +460,7 @@ index 307b6ca..aa99fad 100755
      fi
  }
  
-@@ -722,7 +782,7 @@ remove_from_fw_zone()
+@@ -722,7 +781,7 @@ remove_from_fw_zone()
          ''|*[!0-9]*) fw_zone_path="firewall.${fw_zone}" ;;
          *) fw_zone_path="firewall.@zone[${fw_zone}]" ;;
      esac
@@ -470,7 +469,7 @@ index 307b6ca..aa99fad 100755
      for network in $origin_line; do
          if [ "$network" = "$if_name" ]; then
              found=1
-@@ -732,19 +792,158 @@ remove_from_fw_zone()
+@@ -732,19 +791,158 @@ remove_from_fw_zone()
      done
      [ "$found" = "1" ] || return 1
  
@@ -633,7 +632,7 @@ index 307b6ca..aa99fad 100755
          return 1
      fi
      firewall_reload_flag=0
-@@ -803,123 +1002,26 @@ set_if()
+@@ -803,123 +1001,26 @@ set_if()
          env4="1"
          env6="0"
      fi
@@ -761,7 +760,7 @@ index 307b6ca..aa99fad 100755
                  return 1
              fi
              target_netcard="$set_modem_netcard"
-@@ -927,7 +1029,6 @@ set_if()
+@@ -927,7 +1028,6 @@ set_if()
      elif [ "$bridge_enabled" = "1" ]; then
          if ! ensure_bridge_passthrough "$set_modem_netcard"; then
              m_debug "modem bridge port policy failed; interface remains down"
@@ -769,7 +768,7 @@ index 307b6ca..aa99fad 100755
              return 1
          fi
          if ! ensure_bridge_management_interface; then
-@@ -935,52 +1036,189 @@ set_if()
+@@ -935,52 +1035,189 @@ set_if()
          fi
          target_netcard="$bridge_device_name"
      else
@@ -988,7 +987,7 @@ index 307b6ca..aa99fad 100755
      network_reload_needed=0
      qmodem_reload_needed=0
      firewall_reload_flag=0
-@@ -998,10 +1236,11 @@ flush_if()
+@@ -998,10 +1235,11 @@ flush_if()
      set_led "sim" $modem_config 0
      m_debug "delete interface $interface_name"
      uci commit network
@@ -1001,7 +1000,7 @@ index 307b6ca..aa99fad 100755
      if [ "$firewall_reload_flag" -eq 1 ]; then
          /etc/init.d/firewall restart
      fi
-@@ -1022,7 +1261,9 @@ flush_ip_cb()
+@@ -1022,7 +1260,9 @@ flush_ip_cb()
          for zone in $(uci -q show firewall | sed -n "s/^firewall\.\(.*\)=zone$/\1/p"); do
              remove_from_fw_zone "$zone" "$network_cfg" && firewall_reload_flag=1
          done
@@ -1012,7 +1011,7 @@ index 307b6ca..aa99fad 100755
          uci delete network.$network_cfg
          network_reload_needed=1
      fi
-@@ -1049,8 +1290,13 @@ dial(){
+@@ -1049,8 +1289,13 @@ dial(){
          fi;;
      esac
      m_debug "modem_path=$modem_path,driver=$driver,interface=$interface_name,at_port=$at_port,using_sim_slot:$sim_slot,dns_list:$dns_list,bridge_enabled:$bridge_enabled,bridge_ports:$bridge_ports_selected,bridge_management_ip:$bridge_management_ip"
@@ -1026,7 +1025,7 @@ index 307b6ca..aa99fad 100755
          update_config
          [ "$state" != disabled ] && [ "$enable_dial" = 1 ] && [ "$global_dial" != 0 ] || return 1
          check_dial_prepare
-@@ -1268,8 +1514,13 @@ qmi_dial()
+@@ -1268,8 +1513,13 @@ qmi_dial()
          [ -n "$metric" ] && cmd_line="$cmd_line"
      fi
      cmd_line="$cmd_line -f $log_file"
@@ -1041,7 +1040,7 @@ index 307b6ca..aa99fad 100755
          $cmd_line &
          local cm_pid=$!
          echo "$cm_pid" > "${MODEM_RUNDIR}/${modem_config}_dir/$modem_config.pid"
-@@ -1277,8 +1528,18 @@ qmi_dial()
+@@ -1277,8 +1527,18 @@ qmi_dial()
          m_debug "pid: $!"
          wait "$cm_pid"
          [ "$(cat "$MODEM_RUNDIR/${modem_config}_dir/generation" 2>/dev/null)" = "$QMODEM_GENERATION" ] || return
@@ -1130,10 +1129,10 @@ index b857986..832dd1a 100755
    local vendor_name="${vendor:-${manufacturer:-core}}"
    local platform_name="${platform:-unknown}"
 diff --git a/application/qmodem/files/usr/share/qmodem/vendor/quectel.sh b/application/qmodem/files/usr/share/qmodem/vendor/quectel.sh
-index 16dd7f9..2246d03 100755
+index 16dd7f9..f9957ef 100755
 --- a/application/qmodem/files/usr/share/qmodem/vendor/quectel.sh
 +++ b/application/qmodem/files/usr/share/qmodem/vendor/quectel.sh
-@@ -956,30 +956,88 @@ set_lockband()
+@@ -956,30 +956,117 @@ set_lockband()
      json_close_object
  }
  
@@ -1155,12 +1154,13 @@ index 16dd7f9..2246d03 100755
 +m01_tx(){ at "$at_port" "$1"; }
 +m01_renew(){ return 0; }
 +m01_emit_ledger(){
-+    local sec="$1" sim="$2" file now arfcn pci band scs plmns src upd conf age IFS
++    local sec="$1" sim="$2" cache="/tmp/m01-scan-$1" file now arfcn pci band scs plmns src upd conf rsrp rsrq age IFS
++    local q_st q_tok q_job q_when q_sim cur_tok q_age sim_plmn
++    now=$(m01_uptime 2>/dev/null)
++    case "$now" in ''|*[!0-9]*) now=0;; esac
 +    json_add_array "ledger"
-+    if [ -n "$sim" ] && file=$(m01_ledger_file "$sec" "$sim" 2>/dev/null) && [ -r "$file" ]; then
-+        now=$(m01_uptime 2>/dev/null)
-+        case "$now" in ''|*[!0-9]*) now=0;; esac
-+        while IFS="$(printf '\t')" read -r arfcn pci band scs plmns src upd conf; do
++    if [ -n "$sim" ] && [ "$sim" != nosim ] && file=$(m01_ledger_file "$sec" "$sim" 2>/dev/null) && [ -r "$file" ]; then
++        while IFS="$(printf '\t')" read -r arfcn pci band scs plmns src upd conf rsrp rsrq; do
 +            [ -n "$arfcn" ] || continue
 +            age=$((now - ${upd:-0}))
 +            [ "$age" -ge 0 ] || age=0
@@ -1173,6 +1173,8 @@ index 16dd7f9..2246d03 100755
 +            json_add_string "source" "$src"
 +            json_add_int "age" "$age"
 +            json_add_boolean "conflict" "${conf:-0}"
++            [ -z "$rsrp" ] || json_add_string "rsrp" "$rsrp"
++            [ -z "$rsrq" ] || json_add_string "rsrq" "$rsrq"
 +            json_close_object
 +        done < "$file"
      fi
@@ -1181,6 +1183,23 @@ index 16dd7f9..2246d03 100755
 -    else
 -        nr_lock_status=""
 +    json_close_array
++    if [ -r "$cache.state" ] && read -r q_st q_tok q_job q_when q_sim < "$cache.state" &&
++       { [ "$q_st" = ready ] || [ "$q_st" = partial ]; } &&
++       cur_tok=$(m01_token "$sec" 2>/dev/null) && [ "$q_tok" = "$cur_tok" ] &&
++       { [ "$q_sim" = nosim ] || [ -z "$sim" ] || [ "$q_sim" = "$sim" ]; }; then
++        case "$q_when" in ''|*[!0-9]*) ;; *)
++            q_age=$((now - q_when))
++            [ "$q_age" -ge 0 ] || q_age=0
++            json_add_int "qscan_age" "$q_age"
++            ;;
++        esac
+     fi
+-
+-
+-    cmd_qeng_neighbourcell "$at_port" > /tmp/neighborcell
++    if sim_plmn=$(m01_sim_plmn "$sec" 2>/dev/null) && [ -n "$sim_plmn" ]; then
++        json_add_string "sim_plmn" "$sim_plmn"
++    fi
 +}
 +get_neighborcell_qualcomm(){
 +    local cache="/tmp/m01-scan-$config_section"
@@ -1198,14 +1217,25 @@ index 16dd7f9..2246d03 100755
 +            ;;
 +    esac
 +    case "$m01_scan" in
-+        start)
-+            if ! scan_sim=$(m01_sim_refresh "$config_section" "" 2>/dev/null); then
++        start|start:*)
++            local want_reselect=1 pre_nr=0 pre_lte=""
++            [ "$m01_scan" = "start:noreselect" ] && want_reselect=0
++            if [ -z "$config_section" ]; then
 +                scan_state=identity_unknown
 +            else
-+                reply=$(/usr/bin/m01k21-scan-5g --start "$config_section" "$scan_sim" 2>/dev/null)
++                scan_sim=$(m01_sim_fast "$config_section" "" 2>/dev/null) ||
++                    scan_sim=$(m01_sim_refresh "$config_section" "" 2>/dev/null) ||
++                    scan_sim=nosim
++                if [ "$want_reselect" = 1 ] && m01_read_serving 2>/dev/null && [ "$srv_rat" = NR ]; then
++                    [ "$scan_sim" = nosim ] || m01_record_sa_vars "$config_section" "$scan_sim" 2>/dev/null || :
++                    pre_lte=$(m01_query common/4g 2>/dev/null) || pre_lte=unknown
++                    [ "$pre_lte" = free ] && pre_nr=1
++                fi
++                reply=$(/usr/bin/m01k21-scan-5g --start "$config_section" "$scan_sim" "$pre_nr" 2>/dev/null)
 +                scan_state=$(echo "$reply" | cut -d' ' -f1)
 +                job=$(echo "$reply" | cut -d' ' -f2)
 +            fi
++            m01_scan=start
 +            ;;
 +        status:*)
 +            job=$(echo "$m01_scan" | cut -c8-)
@@ -1217,7 +1247,8 @@ index 16dd7f9..2246d03 100755
 +                scan_sim=$(m01_sim_refresh "$config_section" "" 2>/dev/null) || scan_sim=""
 +            fi
 +            if [ "$scan_state" != ready ] && [ "$scan_state" != partial ] ||
-+               [ -z "$saved_sim" ] || [ "$saved_sim" != "$scan_sim" ]; then
++               [ -z "$saved_sim" ] ||
++               { [ "$saved_sim" != nosim ] && [ -z "$scan_sim" -o "$saved_sim" != "$scan_sim" ]; }; then
 +                json_add_string nr_state expired
 +            fi
 +            scan_state=""
@@ -1233,10 +1264,7 @@ index 16dd7f9..2246d03 100755
 +        json_add_string nr_job "$job"
 +        json_add_boolean nr_scanning 1
 +        return 0
-     fi
--
--
--    cmd_qeng_neighbourcell "$at_port" > /tmp/neighborcell
++    fi
 +    local lte nr bound_sim cur_sim
 +    lte=$(m01_query common/4g) || lte=unknown
 +    nr=$(m01_query common/5g) || nr=unknown
@@ -1244,7 +1272,7 @@ index 16dd7f9..2246d03 100755
      json_add_object "Feature"
      json_add_string "Unlock" "2"
      json_add_string "Lock PCI" "1"
-@@ -991,23 +1049,73 @@ get_neighborcell_qualcomm(){
+@@ -991,23 +1078,77 @@ get_neighborcell_qualcomm(){
      json_add_array "LTE"
      json_close_array
      json_add_object "lockcell_status"
@@ -1288,7 +1316,11 @@ index 16dd7f9..2246d03 100755
 +        cur_sim=$(m01_sim_fast "$config_section" "$srv_plmn" 2>/dev/null) || cur_sim=""
      else
 -        json_add_string "LTE" "unlock"
-+        cur_sim="${scan_sim:-$(m01_sim_refresh "$config_section" "$srv_plmn" 2>/dev/null)}" || cur_sim=""
++        if [ -n "$scan_sim" ] && [ "$scan_sim" != nosim ]; then
++            cur_sim="$scan_sim"
++        else
++            cur_sim=$(m01_sim_refresh "$config_section" "$srv_plmn" 2>/dev/null) || cur_sim=""
++        fi
      fi
 -    if [ -n "$nr_lock_status" ]; then
 -        json_add_string "NR" "$nr_lock_status"
@@ -1296,7 +1328,7 @@ index 16dd7f9..2246d03 100755
 -        json_add_string "NR_PCI" "$nr_lock_pci"
 -        json_add_string "NR_SCS" "$nr_lock_scs"
 -        json_add_string "NR_Band" "$nr_lock_band"
-+    if [ -n "$cur_sim" ]; then
++    if [ -n "$cur_sim" ] && [ "$cur_sim" != nosim ]; then
 +        json_add_string "sim_tag" "$(printf '%.16s' "$cur_sim")"
 +        [ "$srv_rat" != NR ] || m01_record_sa_vars "$config_section" "$cur_sim" 2>/dev/null || :
 +    fi
@@ -1331,7 +1363,7 @@ index 16dd7f9..2246d03 100755
      while read line; do
          if [ -n "$(echo $line | grep "+QENG:")" ]; then
              # +QENG: "neighbourcell intra","LTE",<earfcn>,<PCID>,<
-@@ -1038,8 +1146,8 @@ get_neighborcell_qualcomm(){
+@@ -1038,8 +1179,8 @@ get_neighborcell_qualcomm(){
                      neighbourcell=$(echo $line | awk -F',' '{print $1}' | tr -d '"')
                      arfcn=$(echo $line | awk -F',' '{print $3}')
                      pci=$(echo $line | awk -F',' '{print $4}')
@@ -1342,7 +1374,7 @@ index 16dd7f9..2246d03 100755
  
                      ;;
                  *NR*)
-@@ -1062,7 +1170,56 @@ get_neighborcell_qualcomm(){
+@@ -1062,7 +1203,57 @@ get_neighborcell_qualcomm(){
              json_close_object
              json_select ".."
          fi
@@ -1356,12 +1388,13 @@ index 16dd7f9..2246d03 100755
 +            # Only consume this job, on the same SIM and USB generation.
 +            exec 6>/var/lock/m01-cell.lock
 +            flock -n 6 || { json_add_string nr_state busy; m01_emit_ledger "$config_section" "$cur_sim"; return 0; }
-+            scan_sim=$(m01_sim_refresh "$config_section" "$srv_plmn" 2>/dev/null) || scan_sim=unknown
++            scan_sim=$(m01_sim_fast "$config_section" "$srv_plmn" 2>/dev/null) ||
++                scan_sim=$(m01_sim_refresh "$config_section" "$srv_plmn" 2>/dev/null) || scan_sim=unknown
 +            saved_sim=$(cut -d' ' -f5 "$cache.state")
-+            if [ "$scan_sim" = unknown ] || [ "$saved_sim" != "$scan_sim" ] ||
-+               [ "$(/usr/bin/m01k21-scan-5g --poll "$config_section" "$job" 2>/dev/null)" != "$scan_state" ]; then
++            if [ "$(/usr/bin/m01k21-scan-5g --poll "$config_section" "$job" 2>/dev/null)" != "$scan_state" ] ||
++               { [ "$saved_sim" != nosim ] && { [ "$scan_sim" = unknown ] || [ "$saved_sim" != "$scan_sim" ]; }; }; then
 +                scan_state=expired
-+            else
++            elif [ "$scan_sim" != unknown ]; then
 +                cur_sim="$scan_sim"
 +                m01_record_qscan_file "$config_section" "$scan_sim" "$cache.nr" 2>/dev/null || :
 +            fi;;
@@ -1400,7 +1433,7 @@ index 16dd7f9..2246d03 100755
  }
  
  get_neighborcell_lte(){
-@@ -1237,7 +1394,7 @@ get_neighborcell_unisoc(){
+@@ -1237,7 +1428,7 @@ get_neighborcell_unisoc(){
  }
  
  get_neighborcell(){
@@ -1409,7 +1442,7 @@ index 16dd7f9..2246d03 100755
      json_add_object "neighborcell"
      case "$platform" in
          "lte12"|\
-@@ -1271,10 +1428,42 @@ set_neighborcell(){
+@@ -1271,10 +1462,42 @@ set_neighborcell(){
      band=$(echo $json_param | jq -r '.band')
      scs=$(echo $json_param | jq -r '.scs')
      en_boot_hook=$(echo $json_param | jq -r '.en_boot_hook // empty')
@@ -1453,7 +1486,7 @@ index 16dd7f9..2246d03 100755
              ;;
          "unisoc")
              lockcell_unisoc
-@@ -1298,27 +1487,6 @@ set_neighborcell(){
+@@ -1298,27 +1521,6 @@ set_neighborcell(){
      json_close_object
  }
  
@@ -1481,7 +1514,7 @@ index 16dd7f9..2246d03 100755
  lockcell_unisoc(){
      if [ -z "$pci" ] && [ -z "$arfcn" ]; then
          res1=$(cmd_qnwlock_unlock "$at_port" "common/5g")
-@@ -1525,6 +1693,9 @@ cell_info()
+@@ -1525,6 +1727,9 @@ cell_info()
      m_debug  "Quectel cell info"
  
      response=$(cmd_qeng_servingcell "$at_port")
@@ -1784,10 +1817,10 @@ index 830afdd..379d351 100644
  
  	// Get network preference
 diff --git a/luci/luci-app-qmodem-next/htdocs/luci-static/resources/view/qmodem/config_advanced.js b/luci/luci-app-qmodem-next/htdocs/luci-static/resources/view/qmodem/config_advanced.js
-index dea8f28..7e7ade2 100644
+index dea8f28..cc20905 100644
 --- a/luci/luci-app-qmodem-next/htdocs/luci-static/resources/view/qmodem/config_advanced.js
 +++ b/luci/luci-app-qmodem-next/htdocs/luci-static/resources/view/qmodem/config_advanced.js
-@@ -631,7 +631,258 @@ return view.extend({
+@@ -631,7 +631,263 @@ return view.extend({
  		});
  	},
  
@@ -1885,6 +1918,11 @@ index dea8f28..7e7ade2 100644
 +                });
 +                if (!isHistory) delete item.is_history;
 +                if (c.conflict) item.conflict = true;
++                if (c._age != null && (item._age == null || Number(c._age) < Number(item._age))) item._age = c._age;
++                if (c._ref_rsrp && (!item._ref_rsrp || Number(c._ref_rsrp) > Number(item._ref_rsrp))) {
++                    item._ref_rsrp = c._ref_rsrp;
++                    if (c._ref_rsrq) item._ref_rsrq = c._ref_rsrq;
++                }
 +                if (c.source === 'serving' || (c.source === 'qscan' && item.source !== 'serving')) item.source = c.source;
 +                if (isServing) {
 +                    item.is_serving = '1';
@@ -1947,7 +1985,7 @@ index dea8f28..7e7ade2 100644
 +            ui.addNotification(null, E('p', msg), 'error');
 +            return;
 +        }
-+        if (r.rf_status === 'cycle_unconfirmed') {
++        if (r.rf_status === 'cycle_unconfirmed' && r.camp_status !== 'matched' && r.camp_status !== 'nr_camped') {
 +            ui.addNotification(null, E('p', '射频当前开启，未确认完成重搜。'), 'warning');
 +        }
 +        if (r.rf_status === 'skipped' || r.rf_status === 'cooldown') {
@@ -2047,7 +2085,7 @@ index dea8f28..7e7ade2 100644
  		var self = this;
  		var container = E('fieldset', { 'class': 'cbi-section' });
  		var legend = E('legend', {}, _('Neighbor Cell / Lock Cell'));
-@@ -656,20 +907,22 @@ return view.extend({
+@@ -656,20 +912,22 @@ return view.extend({
  			'id': 'scan_neighbor_' + modem.id,
  			'style': 'margin-bottom: 10px;',
  			'click': function() {
@@ -2076,7 +2114,7 @@ index dea8f28..7e7ade2 100644
  		neighborSection.appendChild(neighborList);
  		container.appendChild(neighborSection);
  
-@@ -680,7 +933,6 @@ return view.extend({
+@@ -680,7 +938,6 @@ return view.extend({
  		});
  		var statusHeader = E('h3', { 'style': 'margin: 10px 0;' }, _('Lock Cell Status'));
  		statusSection.appendChild(statusHeader);
@@ -2084,7 +2122,7 @@ index dea8f28..7e7ade2 100644
  		var statusContent = E('div', { 
  			'id': 'lockcell_status_' + modem.id,
  			'class': 'cbi-value-field'
-@@ -759,7 +1011,7 @@ return view.extend({
+@@ -759,7 +1016,7 @@ return view.extend({
  			'type': 'text',
  			'class': 'cbi-input-text',
  			'id': 'band_input_' + modem.id,
@@ -2093,7 +2131,7 @@ index dea8f28..7e7ade2 100644
  		});
  		bandField.appendChild(bandInput);
  		bandRow.appendChild(bandField);
-@@ -776,7 +1028,8 @@ return view.extend({
+@@ -776,7 +1033,8 @@ return view.extend({
  			'class': 'cbi-input-select',
  			'id': 'scs_select_' + modem.id
  		});
@@ -2103,7 +2141,7 @@ index dea8f28..7e7ade2 100644
  		scsSelect.appendChild(E('option', { 'value': '1' }, '30KHZ'));
  		scsField.appendChild(scsSelect);
  		scsRow.appendChild(scsField);
-@@ -796,7 +1049,46 @@ return view.extend({
+@@ -796,7 +1054,46 @@ return view.extend({
  		bootHookSection.appendChild(bootHookField);
  		settingsSection.appendChild(bootHookSection);
  
@@ -2151,7 +2189,7 @@ index dea8f28..7e7ade2 100644
  		var buttonSection = E('div', { 'class': 'cbi-value' });
  		buttonSection.appendChild(E('label', { 'class': 'cbi-value-title' }, ''));
  		var buttonField = E('div', { 'class': 'cbi-value-field' });
-@@ -805,30 +1097,32 @@ return view.extend({
+@@ -805,30 +1102,32 @@ return view.extend({
  			'id': 'unlock_button_' + modem.id,
  			'style': 'margin-right: 10px;',
  			'click': function() {
@@ -2197,7 +2235,7 @@ index dea8f28..7e7ade2 100644
  					ui.addNotification(null, E('p', _('Error: %s').format(e.message)), 'error');
  					btn.disabled = false;
  					btn.textContent = _('Unlock Cell');
-@@ -836,17 +1130,23 @@ return view.extend({
+@@ -836,17 +1135,23 @@ return view.extend({
  			}
  		}, _('Unlock Cell'));
  		buttonField.appendChild(unlockButton);
@@ -2224,7 +2262,7 @@ index dea8f28..7e7ade2 100644
  				};
  
  				if (!config.pci || !config.arfcn) {
-@@ -854,25 +1154,42 @@ return view.extend({
+@@ -854,25 +1159,42 @@ return view.extend({
  					return;
  				}
  
@@ -2278,7 +2316,7 @@ index dea8f28..7e7ade2 100644
  					ui.addNotification(null, E('p', _('Error: %s').format(e.message)), 'error');
  					submitButton.disabled = false;
  					submitButton.textContent = _('Apply');
-@@ -880,6 +1197,43 @@ return view.extend({
+@@ -880,6 +1202,43 @@ return view.extend({
  			}
  		}, _('Apply'));
  		buttonField.appendChild(submitButton);
@@ -2322,7 +2360,7 @@ index dea8f28..7e7ade2 100644
  		buttonSection.appendChild(buttonField);
  		settingsSection.appendChild(buttonSection);
  
-@@ -889,54 +1243,307 @@ return view.extend({
+@@ -889,54 +1248,429 @@ return view.extend({
  		this.neighborCellInputs = this.neighborCellInputs || {};
  		this.neighborCellInputs[modem.id] = {
  			rat: ratSelect,
@@ -2410,7 +2448,12 @@ index dea8f28..7e7ade2 100644
 +    liveRows: function(snapshot, live, srv) {
 +        function key(c) { return String(c.arfcn) + '/' + String(c.pci); }
 +        var rows = (snapshot.NR || []).map(function(c) {
-+            return Object.assign({}, c, {rsrp:'',rsrq:''});
++            return Object.assign({}, c, {
++                rsrp: '',
++                rsrq: '',
++                _ref_rsrp: (c.rsrp != null && c.rsrp !== '') ? String(c.rsrp) : (c._ref_rsrp || ''),
++                _ref_rsrq: (c.rsrq != null && c.rsrq !== '') ? String(c.rsrq) : (c._ref_rsrq || '')
++            });
 +        });
 +        (live.NR || []).forEach(function(c) {
 +            if (srv.rat !== 'NR' || key(c) === key(srv)) return;
@@ -2419,6 +2462,17 @@ index dea8f28..7e7ade2 100644
 +            else hits.forEach(function(d){ d.rsrp=c.rsrp; d.rsrq=c.rsrq; });
 +        });
 +        return {NR:rows, LTE:live.LTE || []};
++    },
++
++    plmnGroup: function(plmn) {
++        var m = String(plmn || '').trim().match(/^([0-9]{3})-([0-9]{2,3})$/);
++        if (!m) return '';
++        var mcc = m[1], mnc = Number(m[2]);
++        if (mcc === '460') {
++            if ([0, 2, 4, 7, 8, 13, 15].indexOf(mnc) >= 0) return '460:cm_cbn';
++            if ([1, 3, 5, 6, 9, 10, 11, 12].indexOf(mnc) >= 0) return '460:cu_ct';
++        }
++        return mcc + '-' + mnc;
 +    },
 +
 +    isUnverifiedInferred: function(rows, target) {
@@ -2436,7 +2490,17 @@ index dea8f28..7e7ade2 100644
 +        return Math.floor(n / 3600) + '小时前';
 +    },
 +
-+    cellRows: function(snapshot, srv, ledger) {
++    cellRows: function(snapshot, srv, ledger, meta) {
++        meta = meta || {};
++        var MAX_HISTORY_AGE = 1800;
++        var qscanAge = (meta.qscanAge != null && isFinite(Number(meta.qscanAge))) ? Number(meta.qscanAge) : null;
++        function isExpiredHistory(age) {
++            if (age == null || !isFinite(Number(age))) return false;
++            var a = Number(age);
++            if (a > MAX_HISTORY_AGE) return true;
++            if (qscanAge !== null && a > qscanAge + 60) return true;
++            return false;
++        }
 +        var scsMap = { '0': '0', '15': '0', '15khz': '0', '1': '1', '30': '1', '30khz': '1', '2': '2', '60': '2', '3': '3', '120': '3', '4': '4', '240': '4' };
 +        function normScs(v) {
 +            if (v == null || v === '') return '';
@@ -2470,6 +2534,8 @@ index dea8f28..7e7ade2 100644
 +                    plmn: e.plmn || '',
 +                    source: e.source || 'qscan',
 +                    age: e.age,
++                    rsrp: e.rsrp || '',
++                    rsrq: e.rsrq || '',
 +                    conflict: !!e.conflict
 +                };
 +            }
@@ -2484,6 +2550,8 @@ index dea8f28..7e7ade2 100644
 +            var k = pairKey(c.arfcn, c.pci);
 +            var pm = String(c.neighbourcell || '').match(/\(([0-9]{3}-[0-9]{2,3}(?:\/[0-9]{3}-[0-9]{2,3})*)\)/);
 +            var plmn = pm ? pm[1] : '';
++            var refR = (c.rsrp != null && c.rsrp !== '') ? String(c.rsrp) : (c._ref_rsrp || '');
++            var refQ = (c.rsrq != null && c.rsrq !== '') ? String(c.rsrq) : (c._ref_rsrq || '');
 +            if (!known[k]) {
 +                known[k] = {
 +                    arfcn: String(c.arfcn),
@@ -2492,12 +2560,16 @@ index dea8f28..7e7ade2 100644
 +                    scs: s,
 +                    plmn: plmn,
 +                    source: c.source || 'qscan',
++                    age: (qscanAge !== null ? qscanAge : 0),
++                    rsrp: refR,
++                    rsrq: refQ,
 +                    conflict: !!c.conflict
 +                };
 +            } else if (known[k].scs !== s || String(known[k].band) !== String(c.band)) {
 +                known[k].conflict = true;
-+            } else if (plmn && !known[k].plmn) {
-+                known[k].plmn = plmn;
++            } else {
++                if (plmn && !known[k].plmn) known[k].plmn = plmn;
++                if (refR && !known[k].rsrp) { known[k].rsrp = refR; known[k].rsrq = refQ; }
 +            }
 +        });
 +
@@ -2510,40 +2582,60 @@ index dea8f28..7e7ade2 100644
 +            arfcnScs[String(srv.arfcn)] !== 'conflict');
 +
 +        var seenPairs = {};
-+        var nr = rawNr.map(function(c) {
++        var nr = [];
++        rawNr.forEach(function(c) {
 +            var row = Object.assign({}, c);
 +            var k = (row.arfcn != null && row.pci != null) ? pairKey(row.arfcn, row.pci) : '';
-+            if (k) seenPairs[k] = true;
 +            var hasLiveSignal = (row.rsrp !== '' && row.rsrp != null);
++            var info = k ? known[k] : null;
++            var rowAge = (info && info.age != null) ? info.age : (qscanAge !== null ? qscanAge : 0);
++            if (!hasLiveSignal && isExpiredHistory(rowAge)) return;
++            if (k) seenPairs[k] = true;
 +            var s = normScs(row.scs);
 +            if (row.band && s !== '') {
 +                row.scs = s;
-+                row.source = row.source || 'qscan';
-+                if (!hasLiveSignal) row.is_history = '1';
-+                return row;
++                row.source = row.source || (info && info.source) || 'qscan';
++                if (!hasLiveSignal) {
++                    row.is_history = '1';
++                    row._age = rowAge;
++                    var rr = row._ref_rsrp || (info && info.rsrp) || '';
++                    var rq = row._ref_rsrq || (info && info.rsrq) || '';
++                    if (rr) row.rsrp = rr;
++                    if (rq) row.rsrq = rq;
++                }
++                nr.push(row);
++                return;
 +            }
-+            var info = k ? known[k] : null;
 +            if (info) {
 +                row.band = info.band;
 +                row.scs = info.scs;
 +                row.source = info.source;
 +                if (info.conflict) row.conflict = true;
 +                row.neighbourcell = 'NR5G n' + info.band + (info.plmn ? ' (' + info.plmn + ')' : '');
-+                if (!hasLiveSignal) row.is_history = '1';
-+                return row;
++                if (!hasLiveSignal) {
++                    row.is_history = '1';
++                    row._age = rowAge;
++                    var ir = row._ref_rsrp || info.rsrp || '';
++                    var iq = row._ref_rsrq || info.rsrq || '';
++                    if (ir) row.rsrp = ir;
++                    if (iq) row.rsrq = iq;
++                }
++                nr.push(row);
++                return;
 +            }
 +            if (canInferSameArfcn && String(row.arfcn) === String(srv.arfcn)) {
 +                row.band = String(srv.band);
 +                row.scs = srvScsNorm;
 +                row.source = 'inferred';
 +                row.neighbourcell = 'NR5G n' + srv.band + ' (同频补齐)';
-+                return row;
++                nr.push(row);
++                return;
 +            }
 +            row.source = 'partial';
 +            if (!row.neighbourcell || row.neighbourcell === 'NR5G 测量') {
 +                row.neighbourcell = 'NR5G 异频测量';
 +            }
-+            return row;
++            nr.push(row);
 +        });
 +
 +        var srvPair = (srv && (srv.rat === 'NR' || srv.rat === 'ENDC') && srv.arfcn != null && srv.pci != null)
@@ -2555,18 +2647,22 @@ index dea8f28..7e7ade2 100644
 +            if (s === '') return;
 +            var k = pairKey(e.arfcn, e.pci);
 +            if (k === srvPair || seenPairs[k]) return;
++            if (isExpiredHistory(e.age)) return;
 +            seenPairs[k] = true;
-+            var label = 'NR5G n' + e.band + (e.plmn ? ' (' + e.plmn + ')' : '') + ' · ' + self.formatHistoryAge(e.age);
-+            nr.push({
-+                neighbourcell: label,
++            var entry = {
++                neighbourcell: 'NR5G n' + e.band + (e.plmn ? ' (' + e.plmn + ')' : ''),
 +                arfcn: String(e.arfcn),
 +                pci: String(e.pci),
 +                band: String(e.band),
 +                scs: s,
 +                source: e.source || 'qscan',
 +                is_history: '1',
++                _age: e.age,
 +                conflict: !!e.conflict
-+            });
++            };
++            if (e.rsrp) entry.rsrp = String(e.rsrp);
++            if (e.rsrq) entry.rsrq = String(e.rsrq);
++            nr.push(entry);
 +        });
 +
 +        var lte = (snapshot.LTE || []).filter(function(c){ return !c.is_serving; });
@@ -2584,10 +2680,64 @@ index dea8f28..7e7ade2 100644
 +            }
 +        }
 +        var rows = this.mergeNrCells(nr);
++        var refPlmn = (srv && srv.plmn) ? srv.plmn : (meta.simPlmn || '');
++        var homeGroup = this.plmnGroup(refPlmn);
 +        rows.forEach(function(row) {
 +            if (self.scsConflict(rows, row)) row.conflict = true;
++            var isSrv = (row.is_serving === '1' || row.is_serving === 1 || row.is_serving === true);
++            if (!isSrv && homeGroup) {
++                var pm = String(row.neighbourcell || '').match(/\(([0-9]{3}-[0-9]{2,3}(?:\/[0-9]{3}-[0-9]{2,3})*)\)/);
++                var rPlmns = pm ? pm[1].split('/') : [];
++                if (rPlmns.length > 0 && !rPlmns.some(function(p) { return self.plmnGroup(p) === homeGroup; })) {
++                    row.is_foreign = '1';
++                }
++            }
++            if (!isSrv && row.is_history === '1') {
++                var ageNum = (row._age != null && isFinite(Number(row._age))) ? Number(row._age) : 0;
++                row.history_kind = (ageNum < 300 && row.source !== 'serving') ? 'qscan' : 'history';
++                if (ageNum >= 60 && String(row.neighbourcell || '').indexOf(' · ') < 0) {
++                    row.neighbourcell = (row.neighbourcell || 'NR5G') + ' · ' + self.formatHistoryAge(ageNum);
++                }
++            }
++            if (row.is_foreign && String(row.neighbourcell || '').indexOf('异网') < 0) {
++                row.neighbourcell = (row.neighbourcell || 'NR5G') + ' · 异网';
++            }
++            delete row._ref_rsrp;
++            delete row._ref_rsrq;
++            delete row._age;
 +        });
-+        return {NR:rows, LTE:this.mergeLteCells(lte)};
++
++        function rsrpVal(c) {
++            var n = Number(c.rsrp);
++            return (c.rsrp !== '' && c.rsrp != null && isFinite(n)) ? n : -999;
++        }
++        function rowTier(c) {
++            if (c.is_serving === '1' || c.is_serving === 1 || c.is_serving === true) return 0;
++            if (c.is_foreign) return 4;
++            if (!c.is_history) return 1;
++            return c.history_kind === 'qscan' ? 2 : 3;
++        }
++        rows.sort(function(a, b) {
++            var ta = rowTier(a), tb = rowTier(b);
++            if (ta !== tb) return ta - tb;
++            var ra = rsrpVal(a), rb = rsrpVal(b);
++            if (ra !== rb) return rb - ra;
++            var aa = Number(a.arfcn) || 0, ab = Number(b.arfcn) || 0;
++            if (aa !== ab) return aa - ab;
++            return (Number(a.pci) || 0) - (Number(b.pci) || 0);
++        });
++        var lteRows = this.mergeLteCells(lte);
++        lteRows.sort(function(a, b) {
++            var sa = (a.is_serving === '1' || a.is_serving === 1 || a.is_serving === true) ? 0 : 1;
++            var sb = (b.is_serving === '1' || b.is_serving === 1 || b.is_serving === true) ? 0 : 1;
++            if (sa !== sb) return sa - sb;
++            var ra = rsrpVal(a), rb = rsrpVal(b);
++            if (ra !== rb) return rb - ra;
++            var aa = Number(a.arfcn) || 0, ab = Number(b.arfcn) || 0;
++            if (aa !== ab) return aa - ab;
++            return (Number(a.pci) || 0) - (Number(b.pci) || 0);
++        });
++        return {NR:rows, LTE:lteRows};
 +    },
 +
 +    scanNeighborCell: function(modem, neighborList, scanButton, job) {
@@ -2601,7 +2751,9 @@ index dea8f28..7e7ade2 100644
 +            status.finish();
 +            scanButton.textContent = '深度扫描更多小区';
 +        }
-+        qmodem.getNeighborCell(modem.id, job ? 'poll:' + job : 'start').then(function(reply) {
++        var inputs = self.neighborCellInputs[modem.id];
++        var startCmd = (inputs && inputs.autoReselect && inputs.autoReselect.checked === false) ? 'start:noreselect' : 'start';
++        qmodem.getNeighborCell(modem.id, job ? 'poll:' + job : startCmd).then(function(reply) {
 +            if (!status.isConnected || status.seq !== seq) return;
 +            var result = reply && reply.neighborcell;
 +            if (!result) throw new Error('未收到状态');
@@ -2627,8 +2779,13 @@ index dea8f28..7e7ade2 100644
 +            finish();
 +            if (result.sim_tag && status.simTag && result.sim_tag !== status.simTag) {
 +                status.live = null;
++                status.qscanAge = null;
++                status.simPlmn = '';
 +            }
 +            if (result.sim_tag) status.simTag = result.sim_tag;
++            if (result.sim_plmn) status.simPlmn = result.sim_plmn;
++            if (result.qscan_age != null) status.qscanAge = result.qscan_age;
++            else if (result.nr_state === 'ready' || result.nr_state === 'partial') status.qscanAge = 0;
 +            if (Array.isArray(result.ledger)) status.ledger = result.ledger;
 +            status.snapshot = {NR:result.NR, LTE:result.LTE, time:Date.now(), job:job};
 +            status.rechecks = 2;
@@ -2657,7 +2814,10 @@ index dea8f28..7e7ade2 100644
 +                container.appendChild(E('div', { 'style': 'color: #666; font-size: 12px; margin-bottom: 6px;' }, notes[live.live_state]));
 +            }
 +        }
-+        var cells = this.cellRows(data, srv, status.ledger || []);
++        var cells = this.cellRows(data, srv, status.ledger || [], {
++            qscanAge: status.qscanAge,
++            simPlmn: status.simPlmn
++        });
 +        var nrCells = status.rows = cells.NR, lteCells = cells.LTE;
 +        if (nrCells.length || lteCells.length) status.hasData = true;
 +        if (!nrCells.length && !lteCells.length) container.appendChild(E('em', {}, '暂无有效驻留或邻区信息'));
@@ -2665,7 +2825,7 @@ index dea8f28..7e7ade2 100644
  			if (lteCells.length > 0) {
  				var lteSection = E('div', { 'class': 'cbi-section' });
  				var lteHeader = E('h4', { 'style': 'margin: 10px 0 5px 0;' }, _('LTE Cells'));
-@@ -986,26 +1593,23 @@ return view.extend({
+@@ -986,26 +1720,27 @@ return view.extend({
  				container.appendChild(nrSection);
  			}
  
@@ -2691,24 +2851,35 @@ index dea8f28..7e7ade2 100644
 -		var row = E('tr', { 'class': 'tr cbi-section-table-row' });
 +		var isServing = (cellInfo.is_serving === '1' || cellInfo.is_serving === 1 || cellInfo.is_serving === true);
 +		var isHistory = !isServing && (cellInfo.is_history === '1' || cellInfo.is_history === 1 || cellInfo.is_history === true);
-+		var row = E('tr', { 'class': 'tr cbi-section-table-row', 'style': isServing ? 'background-color: #e8f5e9; border-left: 4px solid #2e7d32;' : (isHistory ? 'opacity: 0.88;' : '') });
++		var isForeign = !isServing && (cellInfo.is_foreign === '1' || cellInfo.is_foreign === 1 || cellInfo.is_foreign === true);
++		var rowStyle = isServing ? 'background-color: #e8f5e9; border-left: 4px solid #2e7d32;'
++			: (isForeign ? 'opacity: 0.72;' : (isHistory ? 'opacity: 0.9;' : ''));
++		var row = E('tr', { 'class': 'tr cbi-section-table-row', 'style': rowStyle });
  
  		// RAT column
  		var ratCell = E('td', { 'class': 'td cbi-section-table-cell' });
 +		if (isServing) {
 +			ratCell.appendChild(E('span', { 'class': 'label', 'style': 'padding: 2px 6px; margin-right: 4px; border-radius: 3px; font-weight: bold; background-color: #ff9800; color: white;' }, '当前'));
 +		} else if (isHistory) {
-+			ratCell.appendChild(E('span', { 'class': 'label', 'style': 'padding: 2px 6px; margin-right: 4px; border-radius: 3px; font-weight: bold; background-color: #78909c; color: white;' }, '历史'));
++			var isRecentScan = cellInfo.history_kind === 'qscan';
++			ratCell.appendChild(E('span', { 'class': 'label', 'style': 'padding: 2px 6px; margin-right: 4px; border-radius: 3px; font-weight: bold; background-color: ' + (isRecentScan ? '#0277bd' : '#78909c') + '; color: white;' }, isRecentScan ? '深扫' : '历史'));
 +		}
  		var ratBadge = E('span', { 
  			'class': 'label',
  			'style': 'padding: 2px 8px; border-radius: 3px; font-weight: bold; ' + 
-@@ -1017,11 +1621,11 @@ return view.extend({
+@@ -1017,11 +1752,18 @@ return view.extend({
  		// Cell info column
  		var infoCell = E('td', { 'class': 'td cbi-section-table-cell' });
  		var infoParts = [];
 -		for (var key in cellInfo) {
-+		for (var key in cellInfo) { if (key === 'is_serving' || key === 'is_history' || key === 'source' || key === 'conflict' || cellInfo[key] == null) continue;
++		var skipKeys = { is_serving:1, is_history:1, history_kind:1, is_foreign:1, source:1, conflict:1 };
++		var orderedKeys = ['neighbourcell', 'band', 'arfcn', 'pci', 'scs', 'rsrp', 'rsrq'];
++		Object.keys(cellInfo).forEach(function(k) {
++			if (!skipKeys[k] && orderedKeys.indexOf(k) < 0) orderedKeys.push(k);
++		});
++		for (var ki = 0; ki < orderedKeys.length; ki++) {
++			var key = orderedKeys[ki];
++			if (skipKeys[key] || cellInfo[key] == null) continue;
  			if (cellInfo[key] !== '' && cellInfo[key] !== null && cellInfo[key] !== undefined) {
  				infoParts.push(E('span', { 'style': 'margin-right: 10px;' }, [
  					E('strong', {}, key + ': '),
@@ -2717,7 +2888,7 @@ index dea8f28..7e7ade2 100644
  				]));
  			}
  		}
-@@ -1043,50 +1647,143 @@ return view.extend({
+@@ -1043,50 +1785,147 @@ return view.extend({
  				}
  
  				var inputs = self.neighborCellInputs[modem.id];
@@ -2801,8 +2972,12 @@ index dea8f28..7e7ade2 100644
 +                    statusContent.snapshot = null;
 +                    statusContent.live = null;
 +                    statusContent.ledger = [];
++                    statusContent.qscanAge = null;
++                    statusContent.simPlmn = '';
 +                }
 +                if (result.sim_tag) statusContent.simTag = result.sim_tag;
++                if (result.sim_plmn) statusContent.simPlmn = result.sim_plmn;
++                if (result.qscan_age != null) statusContent.qscanAge = result.qscan_age;
 +                if (Array.isArray(result.ledger)) statusContent.ledger = result.ledger;
 +                if (live) {
 +                    statusContent.live = result;
@@ -2883,7 +3058,7 @@ index dea8f28..7e7ade2 100644
  			}
  
  			var statusItems = [];
-@@ -1096,24 +1793,27 @@ return view.extend({
+@@ -1096,24 +1935,27 @@ return view.extend({
  				}
  			}
  			if (bootHookStatus && bootHookStatus.enabled) {
@@ -2918,7 +3093,7 @@ index dea8f28..7e7ade2 100644
  
  	createLockBandTab: function(modem) {
 diff --git a/luci/luci-app-qmodem-next/htdocs/luci-static/resources/view/qmodem/network_config.js b/luci/luci-app-qmodem-next/htdocs/luci-static/resources/view/qmodem/network_config.js
-index 379957e..298e803 100644
+index 379957e..44a8fdc 100644
 --- a/luci/luci-app-qmodem-next/htdocs/luci-static/resources/view/qmodem/network_config.js
 +++ b/luci/luci-app-qmodem-next/htdocs/luci-static/resources/view/qmodem/network_config.js
 @@ -361,7 +361,7 @@ return view.extend({
@@ -2930,7 +3105,7 @@ index 379957e..298e803 100644
  	o.rmempty = false;
  	o.modalonly = true;
  
-@@ -453,7 +453,15 @@ return view.extend({
+@@ -453,7 +453,18 @@ return view.extend({
  	o.rmempty = true;
  	o.modalonly = true;
  
@@ -2942,7 +3117,10 @@ index 379957e..298e803 100644
 +        o.rmempty = true;
 +        o.modalonly = true;
 +        o.password = true;
-+        o.datatype = 'and(uinteger,minlength(18),maxlength(22))';
++        o.validate = function(section_id, value) {
++            if (!value) return true;
++            return /^[0-9A-Fa-f]{18,22}$/.test(value) ? true : '请输入 18~22 位 ICCID（支持数字与 A-F）';
++        };
 +        // Slot 2 Configuration
  	o = s.option(form.Value, 'apn2', _('APN') + ' 2');
  	o.description = _('If slot 2 config is not set,will use slot 1 config.');

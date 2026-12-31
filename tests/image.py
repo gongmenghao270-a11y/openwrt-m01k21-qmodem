@@ -52,11 +52,11 @@ with tempfile.TemporaryDirectory() as tmp:
     rc2 = {
         'usr/share/qmodem/modem_dial.sh': ['m01_cpin_is', 'm01_prepare_log', 'm01_sync_dns', 'network.pending', 'm01_ifup'],
         'usr/sbin/qmodem-settings': ['wait_for_cell', 'direct-degraded'],
-        'usr/share/qmodem/vendor/quectel.sh': ['nr_free', 'lte_free', 'auto_reselect', 'rf_status', 'serving_cell', 'boot_hook_bound', 'nr_job', 'identity_unknown', 'm01_emit_ledger', 'm01_tap_serving'],
-        'usr/share/qmodem/m01-cell.sh': ['m01_parse_serving', 'm01_rf_cycle', 'camp_status', 'nr5g_disable_mode', 'm01_ledger_upsert', 'm01_sim_fast'],
-        'usr/bin/m01k21-scan-5g': ['validate_nr', '185', '(exec </dev/null >/dev/null 2>&1; scan) &'],
+        'usr/share/qmodem/vendor/quectel.sh': ['nr_free', 'lte_free', 'auto_reselect', 'rf_status', 'serving_cell', 'boot_hook_bound', 'nr_job', 'identity_unknown', 'm01_emit_ledger', 'm01_tap_serving', 'qscan_age'],
+        'usr/share/qmodem/m01-cell.sh': ['m01_parse_serving', 'm01_rf_cycle', 'camp_status', 'nr5g_disable_mode', 'm01_ledger_upsert', 'm01_sim_fast', 'm01_norm_iccid', 'm01_post_scan_recover'],
+        'usr/bin/m01k21-scan-5g': ['validate_nr', '185', '(exec </dev/null >/dev/null 2>&1; scan) &', 'm01_post_scan_recover'],
         'usr/share/qmodem/m01-live.sh': ['m01_expire_live', 'nr5g_meas_info'],
-        js: ['liveRows', 'scsConflict', 'nr_job', 'cellRows', 'boot_hook_saved', 'cancel_failed', 'nr_free', 'lte_free', 'mergeNrCells', 'evaluateLockMatch', 'auto_reselect', 'rf_unverified', 'isUnverifiedInferred', 'formatHistoryAge'],
+        js: ['liveRows', 'scsConflict', 'nr_job', 'cellRows', 'boot_hook_saved', 'cancel_failed', 'nr_free', 'lte_free', 'mergeNrCells', 'evaluateLockMatch', 'auto_reselect', 'rf_unverified', 'isUnverifiedInferred', 'formatHistoryAge', 'plmnGroup'],
     }
     for name, markers in rc2.items():
         data = (root/name).read_text()

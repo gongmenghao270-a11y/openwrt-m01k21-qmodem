@@ -339,3 +339,57 @@ after_cfun1_serving='+QENG: "servingcell","NOCONN","NR5G-SA","TDD", 460,00,3914D
 manual ok
 check test "$rf_status:$reselected:$camp_status" = restored:1:matched
 echo 'RC7: SIM-scoped ledger, zero-AT tap, multi-PLMN merge, conflict resolution and 15s cooldown passed'
+
+# v1.0.7 Final: hex ICCID (Mobile/CBN/IoT), BCD filler F normalization, CFUN=4 OK confirmation, post-QSCAN SA recovery & ledger RSRP
+check test "$(m01_norm_iccid '898604a21023f0123456')" = '898604A21023F0123456'
+check test "$(m01_norm_iccid '8986012345678901234f')" = '8986012345678901234'
+check test "$(m01_norm_iccid '8986012345678901234')" = '8986012345678901234'
+iccid='898604A21023F0123456'
+hex_sim=$(m01_sim)
+check test "${#hex_sim}" = 64
+
+# Ledger stores reference RSRP/RSRQ (cols 9 & 10)
+awk -F'\t' '$1=="504990" && $2=="809" { exit ($9 != "-83" || $10 != "-11") }' "$lf_a"
+
+# CFUN=4 returning OK marks observed=1 even if first CFUN? poll after CFUN=4 is transient unknown
+now_val=340
+echo 1 > cfun
+rm -f first_poll_done
+m01_cfun(){
+    if [ "$(cat cfun)" = 4 ] && [ ! -f first_poll_done ]; then
+        touch first_poll_done
+        return 1
+    fi
+    cat cfun
+}
+action=reselect
+printf '%s\n' "$lte_srv" > mock_serving
+after_cfun1_serving="$sa_srv"
+manual ok
+check test -f first_poll_done
+check test "$rf_status:$camp_status" = restored:nr_camped
+# Restore standard m01_cfun
+m01_cfun(){
+    local raw
+    raw=$(m01_tx 'AT+CFUN?') && m01_ok "$raw" || return 1
+    printf '%s\n' "$raw" | awk '/^\+CFUN:/ {gsub(/[ \t\r]/,""); v=substr($0,7); n++}
+        END { if (n!=1 || v!~/^[0-9]+$/) exit 1; print v }'
+}
+
+# Post-QSCAN 5G SA recovery: 4G-only IoT (pre_nr=0) never cycles RF; pre_nr=1 on NR never cycles; pre_nr=1 fallen to LTE recovers SA
+now_val=380
+: > rf_ops
+printf '%s\n' "$lte_srv" > mock_serving
+m01_post_scan_recover sim 0
+check test ! -s rf_ops
+
+printf '%s\n' "$sa_srv" > mock_serving
+m01_post_scan_recover sim 1
+check test ! -s rf_ops
+
+printf '%s\n' "$lte_srv" > mock_serving
+after_cfun1_serving="$n79_srv"
+m01_post_scan_recover sim 1
+check test "$(wc -l < rf_ops)" = 2
+check test "$srv_rat:$srv_band" = NR:79
+echo 'v1.0.7: hex ICCID, CFUN=4 OK observation, post-QSCAN SA recovery and ledger RSRP passed'

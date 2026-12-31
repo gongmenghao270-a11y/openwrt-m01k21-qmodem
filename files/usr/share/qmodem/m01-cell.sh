@@ -137,9 +137,9 @@ m01_uptime() { cut -d. -f1 /proc/uptime; }
 # interrupt recovery. Never repeat CFUN=4, even on a transport error.
 m01_rf_worker() {
     trap '' HUP INT TERM
-    local state try observed=0
+    local state try observed=0 reply=""
     m01_rf_current || return 2
-    m01_tx 'AT+CFUN=4' >/dev/null || :
+    reply=$(m01_tx 'AT+CFUN=4') && m01_ok "$reply" && observed=1 || :
     for try in 1 2 3 4; do
         sleep 1
         m01_rf_current || return 2
@@ -243,11 +243,44 @@ m01_wait_target() {
     done
     return 1
 }
+m01_post_scan_recover() {
+    local section="$1" pre_nr="$2" token stamp action=scan_recover rf_status=not_requested pref sim
+    [ "$pre_nr" = 1 ] || return 0
+    token=$(m01_token "$section") || return 0
+    stamp="/var/run/qmodem/m01-$section"
+    m01_current && m01_read_serving || return 0
+    [ "$srv_rat" = LTE ] || return 0
+    sleep 1
+    m01_current && m01_read_serving || return 0
+    [ "$srv_rat" = LTE ] || return 0
+    [ "$(m01_query common/4g 2>/dev/null)" = free ] || return 0
+    pref=$(m01_tx 'AT+QNWPREFCFG="mode_pref"') && m01_ok "$pref" &&
+        printf '%s\n' "$pref" | tr -d '\r "' | grep -qiE '^\+QNWPREFCFG:mode_pref,(AUTO|([A-Z0-9]+:)*NR5G(:[A-Z0-9]+)*)$' || return 0
+    pref=$(m01_tx 'AT+QNWPREFCFG="nr5g_disable_mode"') && m01_ok "$pref" &&
+        printf '%s\n' "$pref" | tr -d '\r "' | grep -qiE '^\+QNWPREFCFG:nr5g_disable_mode,(0|2)$' || return 0
+    if m01_rf_cycle; then
+        m01_wait_target any_nr "" "" 6 || :
+        if [ "$srv_rat" = NR ]; then
+            sim=$(m01_sim_fast "$section" "$srv_plmn" 2>/dev/null) || sim=""
+            [ -z "$sim" ] || m01_record_sa_vars "$section" "$sim" || :
+        fi
+    fi
+}
+m01_norm_iccid() {
+    local v
+    v=$(printf '%s' "$1" | tr -d '\r \t"' | tr 'a-f' 'A-F')
+    case "$v" in ''|*[!0-9A-F]*) return 1;; esac
+    [ "${#v}" -ge 18 ] && [ "${#v}" -le 22 ] || return 1
+    if [ "${#v}" = 20 ] || [ "${#v}" = 22 ]; then
+        v=${v%F}
+    fi
+    printf '%s\n' "$v"
+}
 m01_sim() {
     local raw id
     raw=$(m01_tx AT+QCCID) && m01_ok "$raw" || return 1
-    id=$(printf '%s\n' "$raw" | tr -d '\r' | sed -nE 's/^[[:space:]]*\+QCCID:[[:space:]]*"?([0-9]{18,22})[Ff]?"?[[:space:]]*$/\1/p')
-    case "$id" in ''|*[!0-9]*) return 1;; esac
+    id=$(printf '%s\n' "$raw" | tr -d '\r' | tr 'a-f' 'A-F' | sed -nE 's/^[[:space:]]*\+QCCID:[[:space:]]*"?([0-9A-F]{18,22})"?[[:space:]]*$/\1/p')
+    id=$(m01_norm_iccid "$id") || return 1
     id=$(printf '%s' "$id" | sha256sum | awk '{print $1}')
     [ "${#id}" = 64 ] && printf '%s\n' "$id"
 }
@@ -287,6 +320,18 @@ m01_sim_fast() {
         fi
     fi
     m01_sim_refresh "$sec" "$plmn"
+}
+m01_sim_plmn() {
+    local sec="$1" tok saved_tok saved_sim saved_plmn
+    case "$sec" in ''|*[!a-zA-Z0-9_]*) return 1;; esac
+    tok=$(m01_token "$sec" 2>/dev/null) || return 1
+    if [ -r "/var/run/qmodem/m01-$sec.sim" ] &&
+       read -r saved_tok saved_sim saved_plmn < "/var/run/qmodem/m01-$sec.sim" &&
+       [ "$saved_tok" = "$tok" ] && [ -n "$saved_plmn" ]; then
+        printf '%s\n' "$saved_plmn"
+        return 0
+    fi
+    return 1
 }
 m01_ledger_file() {
     local sec="$1" sim="$2" tag
@@ -337,22 +382,31 @@ m01_ledger_upsert() (
         }
         return out
     }
+    function valid_rsrp(v) { return (v ~ /^-[0-9]+$/ && v+0 >= -156 && v+0 <= -31) ? v : "" }
+    function valid_rsrq(v) { return (v ~ /^-?[0-9]+$/ && v+0 >= -43 && v+0 <= 20) ? v : "" }
     BEGIN {
         dirty = 0; n_keys = 0
         while ((getline line < file) > 0) {
             sub(/\r$/, "", line)
-            if (split(line, f, "\t") < 8) continue
+            nc = split(line, f, "\t")
+            if (nc < 8) continue
             k = f[1] ":" f[2]
             if (!(k in idx)) { keys[++n_keys] = k; idx[k] = n_keys }
             arfcn[k]=f[1]; pci[k]=f[2]; band[k]=f[3]; scs[k]=f[4]
             plmn[k]=f[5]; src[k]=f[6]; upd[k]=f[7]+0; conf[k]=f[8]+0
+            rsrp[k]=(nc >= 9 ? valid_rsrp(f[9]) : "")
+            rsrq[k]=(nc >= 10 ? valid_rsrq(f[10]) : "")
         }
         close(file)
     }
     {
         sub(/\r$/, "")
-        if (split($0, x, "|") < 5) next
+        nc_in = split($0, x, "|")
+        if (nc_in < 5) next
         isrc = x[1]; ia = x[2]; ip = x[3]; ib = x[4]; is = scs_code(x[5]); ipl = x[6]
+        ir = (nc_in >= 7 ? valid_rsrp(x[7]) : "")
+        iq = (nc_in >= 8 ? valid_rsrq(x[8]) : "")
+        if (ir == "-140" && iq == "-40") { ir = ""; iq = "" }
         if (isrc != "serving" && isrc != "qscan") next
         if (ia !~ /^[0-9]+$/ || ia+0 < 1 || ia+0 > 3279165) next
         if (ip !~ /^[0-9]+$/ || ip+0 > 1007) next
@@ -363,12 +417,15 @@ m01_ledger_upsert() (
             b_seen[k] = 1; b_order[++n_batch] = k
             b_src[k] = isrc; b_a[k] = ia; b_p[k] = ip; b_b[k] = ib; b_s[k] = is
             b_pl[k] = merge_plmn("", ipl); b_conf[k] = 0
+            b_r[k] = ir; b_q[k] = iq
         } else {
             b_pl[k] = merge_plmn(b_pl[k], ipl)
             if (isrc == "serving") {
                 b_src[k] = "serving"; b_b[k] = ib; b_s[k] = is; b_conf[k] = 0
-            } else if (b_src[k] != "serving" && (b_b[k] != ib || b_s[k] != is)) {
-                b_conf[k] = 1
+                if (ir != "") { b_r[k] = ir; b_q[k] = iq }
+            } else {
+                if (b_src[k] != "serving" && (b_b[k] != ib || b_s[k] != is)) b_conf[k] = 1
+                if (ir != "" && (b_r[k] == "" || ir+0 > b_r[k]+0)) { b_r[k] = ir; b_q[k] = iq }
             }
         }
     }
@@ -379,15 +436,20 @@ m01_ledger_upsert() (
                 keys[++n_keys] = k; idx[k] = n_keys
                 arfcn[k] = b_a[k]; pci[k] = b_p[k]; band[k] = b_b[k]; scs[k] = b_s[k]
                 plmn[k] = b_pl[k]; src[k] = b_src[k]; upd[k] = now; conf[k] = b_conf[k]
+                rsrp[k] = b_r[k]; rsrq[k] = b_q[k]
                 dirty = 1
                 continue
             }
             merged_p = merge_plmn(plmn[k], b_pl[k])
+            next_r = (b_r[k] != "" ? b_r[k] : rsrp[k])
+            next_q = (b_r[k] != "" ? b_q[k] : (b_q[k] != "" ? b_q[k] : rsrq[k]))
             if (b_src[k] == "serving" && !b_conf[k]) {
                 if (band[k] != b_b[k] || scs[k] != b_s[k] || plmn[k] != merged_p ||
-                    src[k] != "serving" || conf[k] != 0 || (now - upd[k]) >= 60) {
+                    src[k] != "serving" || conf[k] != 0 || rsrp[k] == "" && next_r != "" ||
+                    (now - upd[k]) >= 60) {
                     band[k] = b_b[k]; scs[k] = b_s[k]; plmn[k] = merged_p
-                    src[k] = "serving"; conf[k] = 0; upd[k] = now; dirty = 1
+                    src[k] = "serving"; conf[k] = 0; upd[k] = now
+                    rsrp[k] = next_r; rsrq[k] = next_q; dirty = 1
                 }
             } else {
                 new_conf = b_conf[k]
@@ -397,9 +459,11 @@ m01_ledger_upsert() (
                 new_b = (new_conf && src[k] == "serving") ? band[k] : b_b[k]
                 new_s = (new_conf && src[k] == "serving") ? scs[k] : b_s[k]
                 if (band[k] != new_b || scs[k] != new_s || plmn[k] != merged_p ||
-                    src[k] != new_src || conf[k] != new_conf || (now - upd[k]) >= 60) {
+                    src[k] != new_src || conf[k] != new_conf || rsrp[k] != next_r ||
+                    upd[k] != now) {
                     band[k] = new_b; scs[k] = new_s; plmn[k] = merged_p
-                    src[k] = new_src; conf[k] = new_conf; upd[k] = now; dirty = 1
+                    src[k] = new_src; conf[k] = new_conf; upd[k] = now
+                    rsrp[k] = next_r; rsrq[k] = next_q; dirty = 1
                 }
             }
         }
@@ -419,7 +483,7 @@ m01_ledger_upsert() (
         tmp = file ".tmp"
         for (i = 1; i <= n_keys; i++) {
             k = keys[i]
-            printf "%s\t%s\t%s\t%s\t%s\t%s\t%d\t%d\n", arfcn[k], pci[k], band[k], scs[k], plmn[k], src[k], upd[k], conf[k] > tmp
+            printf "%s\t%s\t%s\t%s\t%s\t%s\t%d\t%d\t%s\t%s\n", arfcn[k], pci[k], band[k], scs[k], plmn[k], src[k], upd[k], conf[k], rsrp[k], rsrq[k] > tmp
         }
         close(tmp)
         exit 9
@@ -434,7 +498,7 @@ m01_record_sa_vars() {
     [ "$srv_rat" = NR ] || return 0
     [ "$srv_rsrp" = -140 ] && [ "$srv_rsrq" = -40 ] && return 0
     [ -n "$srv_arfcn" ] && [ -n "$srv_pci" ] && [ -n "$srv_band" ] && [ -n "$srv_scs" ] || return 0
-    printf 'serving|%s|%s|%s|%s|%s\n' "$srv_arfcn" "$srv_pci" "$srv_band" "$srv_scs" "$srv_plmn" |
+    printf 'serving|%s|%s|%s|%s|%s|%s|%s\n' "$srv_arfcn" "$srv_pci" "$srv_band" "$srv_scs" "$srv_plmn" "$srv_rsrp" "$srv_rsrq" |
         m01_ledger_upsert "$sec" "$sim"
 }
 m01_tap_serving() (
@@ -459,7 +523,7 @@ m01_record_qscan_file() {
     /^\+QSCAN: *"NR5G"/ {
         gsub(/[\r \t"]/, "")
         sub(/^\+QSCAN:/, "")
-        if (NF >= 13) printf "qscan|%s|%s|%s|%s|%s-%s\n", $4, $5, $13, $9, $2, $3
+        if (NF >= 13) printf "qscan|%s|%s|%s|%s|%s-%s|%s|%s\n", $4, $5, $13, $9, $2, $3, $6, $7
     }' "$nr_file" | m01_ledger_upsert "$sec" "$sim"
 }
 m01_token() {

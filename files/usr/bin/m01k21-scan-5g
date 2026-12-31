@@ -76,6 +76,7 @@ if [ "$mode" = --poll ]; then
     exit
 fi
 sim="$3"
+pre_nr="${4:-0}"
 job="$$-$(m01_uptime)"
 exec 5>/var/lock/m01-cell.lock
 flock -n 5 || busy
@@ -122,6 +123,8 @@ scan() {
     trap 'publish failed; exit 1' INT TERM
     is_safe_secondary_port "$PORT" || { publish busy; return 2; }
     [ "$(m01_token "$SEC")" = "$token" ] || { publish expired; return 2; }
+    m01_tx() { is_safe_secondary_port "$PORT" && tom_modem -d "$PORT" -t 5 -o a -c "$1" 2>/dev/null; }
+    m01_renew() { is_safe_secondary_port "$PORT"; }
     started=$(m01_uptime)
     tom_modem -d "$PORT" -t 185 -o a -c 'AT+QSCAN=2,1' > "$cache.tmp" 2>/dev/null &
     reader=$!
@@ -152,6 +155,9 @@ scan() {
                  fi;;
             3) state=empty;;
         esac
+    fi
+    if [ "$pre_nr" = 1 ] && { [ "$state" = ready ] || [ "$state" = partial ]; }; then
+        m01_post_scan_recover "$SEC" 1 || :
     fi
     publish "$state"
 }

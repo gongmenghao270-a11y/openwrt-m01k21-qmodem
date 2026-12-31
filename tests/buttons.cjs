@@ -205,4 +205,56 @@ const tick = () => new Promise(resolve=>setImmediate(resolve));
     await tick();
     assert.equal(fields.status.rows.length, savedRowsCount);
     console.log('RC7: 5-tier completion, ledger history, busy preservation, 2s warmup and minimalist copy passed');
+
+    // v1.0.7 Final: cycle_unconfirmed suppression on matched, reference RSRP, [深扫]/[历史] badges, 30m + fresh-QSCAN TTL, 4-carrier PLMN group sorting & aligned field order
+    notices.length = 0;
+    page.showCellResult({result:{action:'lock',lock_status:'ok',verified:true,boot_hook_saved:true,rf_status:'cycle_unconfirmed',camp_status:'matched',reselected:true,serving_cell:nr}}, 'lock');
+    assert.equal(notices.length, 1);
+    assert.equal(notices[0].kind, 'success');
+
+    // PLMN grouping across 4 carriers + Broadnet + IoT
+    assert.equal(page.plmnGroup('460-00'), page.plmnGroup('460-15'));
+    assert.equal(page.plmnGroup('460-07'), page.plmnGroup('460-04'));
+    assert.equal(page.plmnGroup('460-01'), page.plmnGroup('460-11'));
+    assert.equal(page.plmnGroup('460-06'), page.plmnGroup('460-03'));
+    assert.notEqual(page.plmnGroup('460-00'), page.plmnGroup('460-01'));
+    assert.notEqual(page.plmnGroup('460-01'), page.plmnGroup('460-099'));
+
+    // Reference RSRP preserved through liveRows, 30m TTL + fresh-QSCAN prune, yet dictionary still enriches live hits!
+    const snapScan = {NR:[
+        {neighbourcell:'NR5G n28 (460-15)', arfcn:'154570', pci:'449', band:'28', scs:'0', rsrp:'-92', rsrq:'-12'},
+        {neighbourcell:'NR5G n78 (460-01/460-11)', arfcn:'627264', pci:'822', band:'78', scs:'1', rsrp:'-75', rsrq:'-10'}
+    ]};
+    const afterLive = page.liveRows(snapScan, {NR:[
+        {arfcn:'533070', pci:'808', rsrp:'-97', rsrq:'-12'},
+        {arfcn:'533070', pci:'809', rsrp:'-86', rsrq:'-11'},
+        {arfcn:'723360', pci:'622', rsrp:'-105', rsrq:'-13'} // expired in UI (>1800s), but live now -> enriched by background dict!
+    ]}, {...nr, plmn:'460-07'});
+    const v107Ledger = [
+        {arfcn:'533070', pci:'808', band:'41', scs:'1', plmn:'460-00/460-15', source:'qscan', age:40, rsrp:'-98', rsrq:'-12'},
+        {arfcn:'533070', pci:'809', band:'41', scs:'1', plmn:'460-00/460-15', source:'qscan', age:40, rsrp:'-86', rsrq:'-11'},
+        {arfcn:'154570', pci:'449', band:'28', scs:'0', plmn:'460-15', source:'qscan', age:40, rsrp:'-92', rsrq:'-12'},
+        {arfcn:'154570', pci:'447', band:'28', scs:'0', plmn:'460-00/460-15', source:'qscan', age:500, rsrp:'-101', rsrq:'-13'}, // older than qscanAge(40)+60 -> pruned!
+        {arfcn:'723360', pci:'577', band:'79', scs:'1', plmn:'460-00', source:'serving', age:60, rsrp:'-88', rsrq:'-11'}, // within qscanAge+60 -> kept as [历史]!
+        {arfcn:'723360', pci:'622', band:'79', scs:'1', plmn:'460-00/460-15', source:'qscan', age:2400, rsrp:'-109', rsrq:'-12'}, // >1800s, but present in live.NR -> enriched!
+        {arfcn:'723360', pci:'623', band:'79', scs:'1', plmn:'460-00', source:'qscan', age:1900, rsrp:'-90', rsrq:'-11'}, // >1800s and not live -> hidden!
+        {arfcn:'627264', pci:'822', band:'78', scs:'1', plmn:'460-01/460-11', source:'qscan', age:40, rsrp:'-75', rsrq:'-10'}
+    ];
+    const sorted = page.cellRows(afterLive, {...nr, plmn:'460-07', rsrp:'-83', rsrq:'-11'}, v107Ledger, {qscanAge: 40, simPlmn: '460-07'}).NR;
+    // Pruned: 447 (stale pre-qscan) and 623 (>1800s). Present: 969 (serving), 809/808/622 (live sorted by RSRP), 449 ([深扫] with ref RSRP -92), 577 ([历史] with ref RSRP -88), 822 (异网 at bottom!)
+    assert.deepEqual(sorted.map(c => c.pci), ['969', '809', '808', '622', '449', '577', '822']);
+    assert.equal(sorted[3].band, '79'); // 622 enriched from >30m background dict!
+    assert.equal(sorted[4].history_kind, 'qscan');
+    assert.equal(sorted[4].rsrp, '-92'); // reference RSRP preserved!
+    assert.equal(sorted[5].history_kind, 'history');
+    assert(sorted[5].neighbourcell.includes('1分钟前'));
+    assert.equal(sorted[6].is_foreign, '1');
+    assert(sorted[6].neighbourcell.includes('异网'));
+
+    // Verify canonical column field order & [深扫] badge in rendered DOM row
+    const domScanRow = page.createNeighborCellRow({id:'test'}, 'NR', sorted[4], 1);
+    assert.equal(domScanRow.children[0].children[0].text, '深扫');
+    const renderedLabels = domScanRow.children[1].children[0].children.map(sp => sp.text[0].text);
+    assert.deepEqual(renderedLabels, ['neighbourcell: ', 'band: ', 'arfcn: ', 'pci: ', 'scs: ', 'rsrp: ', 'rsrq: ']);
+    console.log('v1.0.7: toast fix, 4-carrier PLMN sorting, reference RSRP, 30m/fresh-scan TTL and aligned columns passed');
 })().catch(e => {console.error(e); process.exitCode = 1;});
